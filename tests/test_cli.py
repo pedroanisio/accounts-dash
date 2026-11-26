@@ -427,6 +427,8 @@ class Launcher(unittest.TestCase):
     def test_a_registry_file_that_is_something_else_is_named_and_left_alone(self):
         for text, reason in [("{}", "It has no list of accounts."), ("[]", "It has no list of accounts."),
                              ('{"accounts": [{"id": "x"}]}', "Account 1 has no text for “service”."),
+                             ('{"accounts": [{"id": "x", "service": "x", "profile": "Default", "url": "--load-extension=/tmp/x"}]}',
+                              "Account 1 has an address that does not start with http:// or https://."),
                              ("{ not json", None)]:
             self.write_registry(text)
             for argv in (["list"], ["open", "x", "--port", "1"], ["export"]):

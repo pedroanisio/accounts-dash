@@ -142,8 +142,27 @@ class ChromeFiles(TempDir):
             {"dir": "Default", "name": "Work", "email": "work@example.com", "domain": "example.com", "managed": True},
         ])
 
+    def test_a_profile_list_of_another_shape_gives_what_can_be_read_of_it(self):
+        chrome = Chrome(self.install, 0o022)
+        work = {"dir": "Default", "name": "Work", "email": "work@example.com", "domain": "", "managed": False}
+        info = {"name": "Work", "user_name": "work@example.com"}
+        for local_state, profiles in [
+            ([], []), ("text", []), (None, []), (7, []),
+            ({}, []), ({"profile": []}, []), ({"profile": {}}, []), ({"profile": {"info_cache": ["Default"]}}, []),
+            ({"profile": {"info_cache": {"Default": info}, "profiles_order": "Default"}}, [work]),
+            ({"profile": {"info_cache": {"Default": info}, "profiles_order": {"Default": 1}}}, [work]),
+            ({"profile": {"info_cache": {"Default": info}, "profiles_order": [["Default"], {}, 3, None, "Default", "Default"]}}, [work]),
+            ({"profile": {"info_cache": {"Profile 1": "gone", "Default": info, "Profile 2": None, "Profile 3": []}}}, [work]),
+            ({"profile": {"info_cache": {"Default": {"name": ["Work"], "user_name": {"a": 1}, "hosted_domain": 5, "is_managed": "yes"}}}},
+             [{"dir": "Default", "name": "Default", "email": "", "domain": "", "managed": True}]),
+        ]:
+            (self.dir / "Local State").write_text(json.dumps(local_state))
+            self.assertEqual(chrome.profiles(), profiles, local_state)
+
     def test_no_chrome_or_no_readable_profile_list(self):
         self.assertEqual(Chrome(self.install, 0o022).profiles(), [])       # no Local State
+        (self.dir / "Local State").write_text("{ not json")
+        self.assertEqual(Chrome(self.install, 0o022).profiles(), [])
         nothing = Chrome(None, 0o022)
         self.assertEqual((nothing.available, nothing.label, nothing.profiles()), (False, None, []))
         with self.assertRaisesRegex(UserError, "Chrome was not found"):
@@ -161,6 +180,17 @@ class ChromeFiles(TempDir):
             "DRY RUN: chrome --flag --profile-directory=Default --app=http://127.0.0.1:8377/",
             "DRY RUN: chrome --flag --profile-directory=Default",
         ])
+
+    def test_launch_gives_chrome_nothing_but_a_web_address(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            chrome = Chrome(self.install, 0o022, dry_run=True)
+            for url in ("--load-extension=/tmp/x", "-incognito", "file:///etc/passwd", "javascript:alert(1)",
+                        "chrome://settings", "github.com", "http://["):
+                for app in (False, True):
+                    with self.assertRaisesRegex(UserError, "only given addresses that start with http:// or https://"):
+                        chrome.launch("Default", url, app=app)
+        self.assertEqual(out.getvalue(), "")        # nothing was started
 
     def test_the_extension_is_copied_only_for_the_sandboxed_chrome(self):
         source = self.dir / "extension"

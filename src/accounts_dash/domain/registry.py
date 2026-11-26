@@ -6,7 +6,7 @@ from typing import Iterable
 
 from .errors import UserError
 from .models import Account, Registry
-from .validation import FIELD_LIMITS, id_list
+from .validation import FIELD_LIMITS, id_list, is_web_url
 
 VERSION = 2
 OPTIONAL_TEXT = ("label", "project", "env", "login", "notes")     # "" when an older version did not write them
@@ -27,6 +27,12 @@ def _need_texts(item: object, fields: Iterable[str], what: str) -> None:
     for field in fields:
         if not isinstance(item.get(field), str):
             raise UserError(f"{what} has no text for “{field}”.")
+
+
+def _need_web_url(item: dict, what: str) -> None:
+    # The file can be edited by hand, so an address in it is checked like one that was typed.
+    if not is_web_url(item["url"]):
+        raise UserError(f"{what} has an address that does not start with http:// or https://.")
 
 
 def _is_texts(value: object) -> bool:
@@ -52,6 +58,7 @@ def upgrade(data: Registry) -> Registry:
         _need_texts(group, ("id", "name"), f"Group {n}")
     for n, service in enumerate(data["services"], 1):
         _need_texts(service, ("id", "name", "url"), f"Service {n}")
+        _need_web_url(service, f"Service {n}")
     for n, acc in enumerate(data["accounts"], 1):
         if isinstance(acc, dict):
             for field in OPTIONAL_TEXT:
@@ -61,6 +68,7 @@ def upgrade(data: Registry) -> Registry:
             for field in COUNTERS:
                 acc.setdefault(field, 0)
         _need_texts(acc, ("id", *FIELD_LIMITS), f"Account {n}")
+        _need_web_url(acc, f"Account {n}")
         for field in ("groups", "tags"):
             if not _is_texts(acc[field]):
                 raise UserError(f"Account {n} has something other than a list of text for “{field}”.")

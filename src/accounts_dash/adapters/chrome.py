@@ -13,6 +13,7 @@ from typing import Optional
 from ..config import Settings
 from ..domain.errors import UserError
 from ..domain.models import Profile
+from ..domain.validation import is_web_url
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,10 @@ class ChromeInstall:
 
     def profile_file(self, profile: str, name: str) -> Path:
         return self.data_dir / profile / name
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
 
 
 def detect_chrome(settings: Settings) -> Optional[ChromeInstall]:
@@ -64,25 +69,33 @@ class Chrome:
         return self.install.label if self.install else None
 
     def profiles(self) -> list[Profile]:
-        """Chrome's own list of profiles and the Google identity signed in to each."""
+        """Chrome's own list of profiles and the Google identity signed in to each.
+
+        The file is Chrome's and its format is not promised to anyone, so whatever in it
+        is not the shape expected is left out: no list at all, or one profile fewer.
+        """
         if not self.install:
             return []
         try:
             local_state = json.loads((self.install.data_dir / "Local State").read_text())
         except (OSError, ValueError):
             return []
-        prof = local_state.get("profile", {})
-        cache = prof.get("info_cache", {})
-        order = [d for d in prof.get("profiles_order", []) if d in cache]
-        order += [d for d in cache if d not in order]
+        prof = local_state.get("profile") if isinstance(local_state, dict) else None
+        cache = prof.get("info_cache") if isinstance(prof, dict) else None
+        if not isinstance(cache, dict):
+            return []
+        listed = prof.get("profiles_order")
+        first = [d for d in listed if isinstance(d, str) and d in cache] if isinstance(listed, list) else []
         out: list[Profile] = []
-        for d in order:
+        for d in dict.fromkeys(first + list(cache)):
             info = cache[d]
-            domain = info.get("hosted_domain") or ""
+            if not isinstance(info, dict):
+                continue
+            domain = _text(info.get("hosted_domain"))
             out.append({
                 "dir": d,
-                "name": info.get("name") or d,
-                "email": info.get("user_name") or "",
+                "name": _text(info.get("name")) or d,
+                "email": _text(info.get("user_name")),
                 "domain": "" if domain == "NO_HOSTED_DOMAIN" else domain,
                 "managed": bool(info.get("is_managed")),
             })
@@ -92,6 +105,10 @@ class Chrome:
                new_window: bool = False, app: bool = False) -> None:
         if not self.install:
             raise UserError("Chrome was not found on this machine.")
+        # Whatever is passed here becomes an argument of Chrome. Only a web address may:
+        # anything else could be read as one of Chrome's own options, or as a local file.
+        if url and not is_web_url(url):
+            raise UserError("Chrome is only given addresses that start with http:// or https://.")
         argv = list(self.install.command) + [f"--profile-directory={profile}"]
         if new_window:
             argv.append("--new-window")

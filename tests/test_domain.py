@@ -28,6 +28,8 @@ class CleanAccount(unittest.TestCase):
             (account(url="javascript:alert(1)"), "URL must start with http:// or https://."),
             (account(url="file:///etc/passwd"), "URL must start with http:// or https://."),
             (account(url="https://"), "URL must start with http:// or https://."),
+            (account(url="http://["), "URL must start with http:// or https://."),       # urlsplit raises on this one
+            (account(url="--load-extension=/tmp/x"), "URL must start with http:// or https://."),
             (account(groups="g1"), "groups must be a list of ids."),
             (account(tags="a,b"), "tags must be a list."),
         ]
@@ -35,6 +37,15 @@ class CleanAccount(unittest.TestCase):
             with self.subTest(message=message), self.assertRaises(UserError) as caught:
                 validation.clean_account(raw, PROFILES)
             self.assertEqual(str(caught.exception), message)
+
+    def test_what_counts_as_a_web_address(self):
+        for url in ("https://github.com/", "http://127.0.0.1:8377/go/a?t=1", "HTTPS://Example.com", "https://[::1]:8080/",
+                    "https://a.example/?q=1&r=$(id)"):
+            self.assertTrue(validation.is_web_url(url), url)
+        for url in ("", "github.com", "//github.com/", "http:/x", "https://", "http://[", "https://[::1", "ftp://x/",
+                    "file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "data:text/html,x", "-x",
+                    "--load-extension=/tmp/x", "--app=https://x.example/", None, 7, ["https://x.example/"], b"https://x.example/"):
+            self.assertFalse(validation.is_web_url(url), url)
 
     def test_keeps_known_groups_once_and_in_order(self):
         acc = validation.clean_account(account(groups=["b", "gone", "a", "b"]), PROFILES, {"a", "b"})
@@ -104,6 +115,8 @@ class Registry(unittest.TestCase):
             ({"accounts": [], "groups": [group, "g"]}, "Group 2 is not an object."),
             ({"accounts": [], "groups": [{"id": "g"}]}, "Group 1 has no text for “name”."),
             ({"accounts": [], "services": [service, {"id": "s", "name": "S"}]}, "Service 2 has no text for “url”."),
+            ({"accounts": [], "services": [dict(service, url="--load-extension=/tmp/x")]},
+             "Service 1 has an address that does not start with http:// or https://."),
             ({"accounts": [stored(), "a"]}, "Account 2 is not an object."),
             ({"accounts": [{"id": "x"}]}, "Account 1 has no text for “service”."),
             ({"accounts": [stored(profile=["Default"])]}, "Account 1 has no text for “profile”."),
@@ -112,6 +125,8 @@ class Registry(unittest.TestCase):
             ({"accounts": [stored(groups=[1])]}, "Account 1 has something other than a list of text for “groups”."),
             ({"accounts": [stored(open_count="3")]}, "Account 1 has something other than a whole number for “open_count”."),
             ({"accounts": [], "identities": {"Default": 5}}, "A short name of an identity is not text."),
+            *(({"accounts": [stored(), stored(id="b", url=url)]}, "Account 2 has an address that does not start with http:// or https://.")
+              for url in ("", "--load-extension=/tmp/x", "file:///etc/passwd", "javascript:alert(1)", "https://", "http://[")),
         ]:
             with self.assertRaises(UserError, msg=data) as caught:
                 registry.upgrade(data)

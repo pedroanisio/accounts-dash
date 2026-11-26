@@ -14,9 +14,19 @@ FIELD_LIMITS = {"service": 60, "label": 80, "project": 60, "env": 24,
                 "profile": 64, "url": 2000, "login": 120, "notes": 500}
 
 
+def is_web_url(url: object) -> bool:
+    """Whether this is an http or https address with a host: the only kind of address Chrome is given."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:      # “http://[” is not an address at all
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
 def _require_web_url(url: str) -> None:
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if not is_web_url(url):
         raise UserError("URL must start with http:// or https://.")
 
 

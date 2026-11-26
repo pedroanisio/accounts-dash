@@ -136,7 +136,7 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 
 The server listens on 127.0.0.1 only, rejects requests from other websites, and can only open accounts that are in the registry.
 
-If the registry file is damaged, or is some other file, every command stops and says which file it is and what is wrong with it, for example “Account 3 has no text for “url”.” The file is never overwritten in that state.
+If the registry file is damaged, or is some other file, every command stops and says which file it is and what is wrong with it, for example “Account 3 has no text for “url”.” The file is never overwritten in that state. An address in the file is checked the same way as one typed into the page: it must start with http:// or https://, and Chrome is never started with anything else as the address.
 
 ## Code
 
