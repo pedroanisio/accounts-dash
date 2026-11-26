@@ -154,6 +154,19 @@ class Api(ServerCase):
             self.assertEqual(self.ask("POST", "/api/accounts", body)[:2], (400, {"error": message}))
         self.assertEqual(self.store.saves, 0)
 
+    def test_a_profile_that_is_not_text_is_the_users_mistake_and_not_a_crash(self):
+        for profile in (["Default"], {"dir": "Default"}, 7, None, "Nobody"):
+            for path, body in [("/api/identity", {"profile": profile, "name": "x"}), ("/api/open-profile", {"profile": profile})]:
+                self.assertEqual(self.ask("POST", path, body)[:2], (400, {"error": "Unknown Chrome profile."}), (path, profile))
+        self.assertEqual((self.browser.launched, self.store.saves), ([], 0))
+        self.assertNotIn("Traceback", self.stderr.getvalue())
+
+    def test_what_is_not_there_is_404(self):
+        for method, path, body in [("POST", "/api/open/nope", {}), ("PUT", "/api/accounts/nope", account()),
+                                   ("DELETE", "/api/accounts/nope", None), ("GET", "/api/nope", None)]:
+            self.assertEqual(self.ask(method, path, body)[0], 404, path)
+        self.assertEqual(self.browser.launched, [])
+
     def test_opening_an_account_goes_through_the_reuse_address(self):
         acc = self.add()
         self.assertEqual(self.ask("POST", f"/api/open/{acc['id']}", {})[0], 200)

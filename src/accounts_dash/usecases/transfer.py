@@ -86,11 +86,12 @@ def _merge(data: Registry, incoming: dict, profiles: list[Profile], replace: boo
 
     def local_profile(email: object, profile: object) -> Optional[str]:
         """The Chrome profile here for an identity in the file, or None."""
+        folder = profile if isinstance(profile, str) else None
         if isinstance(email, str) and email.strip():
             email = email.strip().lower()
             # Same profile folder with the same identity wins; otherwise go by email.
-            return profile if email_of.get(profile) == email else dir_of.get(email)  # type: ignore
-        return profile if profile in email_of else None  # type: ignore
+            return folder if folder and email_of.get(folder) == email else dir_of.get(email)
+        return folder if folder in email_of else None
 
     if replace:
         report["removed"] = {k: len(data[k]) for k in ("accounts", "groups", "services")}  # type: ignore

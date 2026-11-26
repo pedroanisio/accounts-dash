@@ -1,10 +1,11 @@
+import json
 import unittest
 
 from accounts_dash.domain import hosts, icons, registry, validation
 from accounts_dash.domain.catalog import BUILTIN_SERVICES, all_services
 from accounts_dash.domain.errors import UserError
 
-from .fakes import HOME, WORK, account
+from .fakes import FILLED, HOME, WORK, account, stored
 
 PROFILES = [WORK, HOME]
 
@@ -86,11 +87,41 @@ class Names(unittest.TestCase):
 
 class Registry(unittest.TestCase):
     def test_upgrade_fills_what_older_versions_did_not_write(self):
-        data = registry.upgrade({"accounts": [{"id": "a"}], "groups": [{"id": "1", "name": "b"}, {"id": "2", "name": "A"}]})
+        data = registry.upgrade({"accounts": [stored()], "groups": [{"id": "1", "name": "b"}, {"id": "2", "name": "A"}]})
         self.assertEqual(data["version"], 2)
         self.assertEqual([g["name"] for g in data["groups"]], ["A", "b"])   # the order that was shown
-        self.assertEqual(data["accounts"][0], {"id": "a", "groups": [], "tags": []})
+        self.assertEqual(data["accounts"][0], dict(stored(), **FILLED))
         self.assertEqual((data["services"], data["identities"]), ([], {}))
+
+    def test_upgrade_refuses_what_is_not_a_registry_and_says_why(self):
+        group, service = {"id": "g", "name": "G"}, {"id": "s", "name": "S", "url": "https://s.example/"}
+        for data, reason in [
+            ({}, "It has no list of accounts."),
+            ([], "It has no list of accounts."),
+            ({"accounts": {}}, "It has no list of accounts."),
+            ({"accounts": [], "version": "2"}, "Its version is not a whole number."),
+            ({"accounts": [], "groups": 3}, "Its groups and services must be lists."),
+            ({"accounts": [], "groups": [group, "g"]}, "Group 2 is not an object."),
+            ({"accounts": [], "groups": [{"id": "g"}]}, "Group 1 has no text for “name”."),
+            ({"accounts": [], "services": [service, {"id": "s", "name": "S"}]}, "Service 2 has no text for “url”."),
+            ({"accounts": [stored(), "a"]}, "Account 2 is not an object."),
+            ({"accounts": [{"id": "x"}]}, "Account 1 has no text for “service”."),
+            ({"accounts": [stored(profile=["Default"])]}, "Account 1 has no text for “profile”."),
+            ({"accounts": [stored(notes=5)]}, "Account 1 has no text for “notes”."),
+            ({"accounts": [stored(tags="billing")]}, "Account 1 has something other than a list of text for “tags”."),
+            ({"accounts": [stored(groups=[1])]}, "Account 1 has something other than a list of text for “groups”."),
+            ({"accounts": [stored(open_count="3")]}, "Account 1 has something other than a whole number for “open_count”."),
+            ({"accounts": [], "identities": {"Default": 5}}, "A short name of an identity is not text."),
+        ]:
+            with self.assertRaises(UserError, msg=data) as caught:
+                registry.upgrade(data)
+            self.assertEqual(str(caught.exception), reason)
+
+    def test_upgrade_accepts_a_whole_current_registry_as_it_is(self):
+        whole = {"version": 2, "accounts": [dict(stored(tags=["billing"], groups=["g"]), **{**FILLED, "tags": ["billing"], "groups": ["g"]})],
+                 "groups": [{"id": "g", "name": "G"}], "services": [{"id": "s", "name": "S", "url": "https://s.example/"}],
+                 "identities": {"Default": "Work"}}
+        self.assertEqual(registry.upgrade(json.loads(json.dumps(whole))), whole)
 
     def test_upgrade_leaves_the_lane_order_of_a_current_registry(self):
         data = registry.upgrade({"version": 2, "accounts": [], "groups": [{"id": "1", "name": "b"}, {"id": "2", "name": "A"}]})

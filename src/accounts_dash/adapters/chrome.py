@@ -20,6 +20,7 @@ class ChromeInstall:
     command: list[str]      # what to run, before the arguments
     data_dir: Path          # Chrome's user data folder, one subfolder per profile
     label: str
+    sandboxed: bool = False     # it cannot read this project's folder
 
     def profile_file(self, profile: str, name: str) -> Path:
         return self.data_dir / profile / name
@@ -27,13 +28,15 @@ class ChromeInstall:
 
 def detect_chrome(settings: Settings) -> Optional[ChromeInstall]:
     if settings.chrome_command and settings.chrome_dir:
-        return ChromeInstall(shlex.split(settings.chrome_command), Path(settings.chrome_dir), "custom")
+        command = shlex.split(settings.chrome_command)
+        return ChromeInstall(command, Path(settings.chrome_dir), "custom",
+                             sandboxed=Path(command[0]).name == "flatpak")
     home = settings.home
     flatpak = shutil.which("flatpak")
     fp_dir = home / ".var/app/com.google.Chrome/config/google-chrome"
     if flatpak and fp_dir.is_dir():
         return ChromeInstall([flatpak, "run", "--command=/app/bin/chrome", "com.google.Chrome"],
-                             fp_dir, "Google Chrome (Flatpak)")
+                             fp_dir, "Google Chrome (Flatpak)", sandboxed=True)
     for exe, rel, label in [
         ("google-chrome-stable", ".config/google-chrome", "Google Chrome"),
         ("google-chrome", ".config/google-chrome", "Google Chrome"),
@@ -104,9 +107,9 @@ class Chrome:
 
     def extension_folder(self, source: Path) -> Path:
         """The helper extension, in a folder Chrome is able to read."""
-        if not self.install or "flatpak" not in self.install.label.lower():
+        if not self.install or not self.install.sandboxed:
             return source
-        # The sandboxed Chrome cannot read this project's folder, so it gets a copy.
+        # It gets a copy next to its own data, which it is able to read.
         target = self.install.data_dir.parent / "accounts-dash-helper"
         shutil.copytree(source, target, dirs_exist_ok=True)
         return target

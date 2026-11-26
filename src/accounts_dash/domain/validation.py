@@ -31,6 +31,13 @@ def count(value: object, default: int = 0) -> int:
     return value if type(value) is int and value >= 0 else default
 
 
+def known_profile(value: object, profiles: Iterable[Profile]) -> str:
+    """The Chrome profile folder that was named, when Chrome reports one by that name."""
+    if not isinstance(value, str) or value not in {p["dir"] for p in profiles}:
+        raise UserError("Unknown Chrome profile.")
+    return value
+
+
 def clean_account(raw: object, profiles: Iterable[Profile], group_ids: Collection[str] = ()) -> Account:
     if not isinstance(raw, dict):
         raise UserError("Expected an account object.")

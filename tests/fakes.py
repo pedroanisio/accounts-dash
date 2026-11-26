@@ -116,5 +116,14 @@ class Clock:
         return self.now
 
 
+def stored(id="a", **more):
+    """An account as the first version wrote it to the registry: no groups, tags or counters."""
+    return {"id": id, "service": "GitHub", "profile": "Default", "url": "https://github.com/", **more}
+
+
+FILLED = {"label": "", "project": "", "env": "", "login": "", "notes": "", "groups": [], "tags": [],
+          "created": 0, "last_opened": 0, "open_count": 0}     # what reading the registry adds to it
+
+
 def account(service="GitHub", profile="Default", url="https://github.com/", **more):
     return {"service": service, "profile": profile, "url": url, **more}

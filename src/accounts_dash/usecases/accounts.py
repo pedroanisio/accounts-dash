@@ -8,7 +8,7 @@ from ..domain.errors import NotFound, UserError
 from ..domain.hosts import url_host
 from ..domain.models import Account, Registry
 from ..domain.registry import new_id
-from ..domain.validation import clean_account, id_list
+from ..domain.validation import clean_account, id_list, known_profile
 from ..ports import Browser, RegistryStore
 
 GONE = "That account is no longer in the registry."
@@ -70,9 +70,7 @@ def open_account(store: RegistryStore, browser: Browser, account_id: str,
     """Open an account in its profile and note that it was opened."""
     profiles = {p["dir"]: p for p in browser.profiles()}
     with store.transaction() as data:
-        acc = next((a for a in data["accounts"] if a["id"] == account_id), None)
-        if not acc:
-            raise UserError(GONE)
+        acc = _find(data, account_id)
         if acc["profile"] not in profiles:
             raise UserError(f"Chrome profile “{acc['profile']}” no longer exists. "
                             "Edit the account and pick another identity.")
@@ -86,9 +84,7 @@ def open_account(store: RegistryStore, browser: Browser, account_id: str,
 
 
 def open_profile(browser: Browser, profile: object) -> None:
-    if profile not in {p["dir"] for p in browser.profiles()}:
-        raise UserError("Unknown Chrome profile.")
-    browser.launch(profile)  # type: ignore[arg-type]
+    browser.launch(known_profile(profile, browser.profiles()))
 
 
 def find_accounts(store: RegistryStore, browser: Browser, words: Sequence[str]) -> list[tuple[Account, dict]]:

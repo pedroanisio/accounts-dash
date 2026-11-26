@@ -85,6 +85,20 @@ class Import(unittest.TestCase):
         self.assertEqual((added["profile"], added["open_count"]), ("Default", 0))
         self.assertGreater(added["created"], 0)
 
+    def test_a_profile_that_is_not_text_skips_the_entry_and_not_the_whole_file(self):
+        store = MemoryStore()
+        report = transfer.import_data(store, FakeBrowser(), {
+            "accounts": [account(profile=["Default"], label="list"), account(profile={"dir": "Default"}, label="object"),
+                         account(profile=7, identity="work@example.com", label="by email"), account(label="good")],
+            "identities": [{"profile": ["Default"], "name": "Listed"}, {"profile": "Profile 1", "name": "Home"}]})
+        self.assertEqual(report["accounts"]["skipped"], [
+            {"title": "GitHub · list", "reason": "Its Chrome profile does not exist here."},
+            {"title": "GitHub · object", "reason": "Its Chrome profile does not exist here."},
+        ])
+        # The email decides when there is one; the profile in the file is then only a hint.
+        self.assertEqual([(a["label"], a["profile"]) for a in store.data["accounts"]], [("by email", "Default"), ("good", "Default")])
+        self.assertEqual(store.data["identities"], {"Profile 1": "Home"})
+
     def test_a_short_name_set_here_is_kept_unless_replacing(self):
         store, browser = filled()
         incoming = {"accounts": [], "identities": [{"identity": "work@example.com", "name": "Office"}]}

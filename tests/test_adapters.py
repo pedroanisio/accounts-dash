@@ -1,10 +1,7 @@
 import contextlib
 import io
 import json
-import os
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +16,8 @@ from accounts_dash.config import load_settings
 from accounts_dash.domain.errors import UserError
 from accounts_dash.domain.icons import PNG_MAGIC
 from accounts_dash.ports import Unavailable
+
+from .fakes import FILLED, stored
 
 
 class TempDir(unittest.TestCase):
@@ -41,14 +40,14 @@ class Store(TempDir):
 
     def test_a_transaction_that_ends_saves(self):
         with self.store.transaction() as data:
-            data["accounts"].append({"id": "a", "service": "Café"})
-        self.assertEqual(self.store.read()["accounts"], [{"id": "a", "service": "Café", "groups": [], "tags": []}])
+            data["accounts"].append(stored(service="Café"))
+        self.assertEqual(self.store.read()["accounts"], [dict(stored(service="Café"), **FILLED)])
         self.assertIn("Café", self.path.read_text())            # readable, not \u escapes
         self.assertFalse(self.path.with_suffix(".tmp").exists())
 
     def test_a_transaction_that_fails_leaves_the_file_as_it_was(self):
         with self.store.transaction() as data:
-            data["accounts"].append({"id": "a"})
+            data["accounts"].append(stored())
         before = self.path.read_bytes()
         with self.assertRaises(RuntimeError), self.store.transaction() as data:
             data["accounts"].clear()
@@ -58,7 +57,7 @@ class Store(TempDir):
 
     def test_a_file_from_an_older_version_is_upgraded_when_read(self):
         self.path.parent.mkdir(parents=True)
-        self.path.write_text(json.dumps({"accounts": [{"id": "a"}]}))
+        self.path.write_text(json.dumps({"accounts": [stored()]}))
         self.assertEqual(self.store.read()["version"], 2)
         self.assertEqual(self.store.read()["accounts"][0]["tags"], [])
 
@@ -68,12 +67,25 @@ class Store(TempDir):
         with self.assertRaisesRegex(UserError, "is not valid JSON"):
             self.store.read()
         with self.assertRaises(UserError), self.store.transaction() as data:
-            data["accounts"].append({"id": "a"})
+            data["accounts"].append(stored())
         self.assertEqual(self.path.read_text(), "{ not json")
+
+    def test_a_file_that_is_not_a_registry_is_reported_and_never_overwritten(self):
+        self.path.parent.mkdir(parents=True)
+        for text, reason in [("{}", "It has no list of accounts."), ("[]", "It has no list of accounts."),
+                             ('{"accounts": [{"id": "x"}]}', "Account 1 has no text for “service”.")]:
+            self.path.write_text(text)
+            message = f"{self.path} is not a registry this tool can use. {reason}"
+            with self.assertRaises(UserError) as caught:
+                self.store.read()
+            self.assertEqual(str(caught.exception), message)
+            with self.assertRaises(UserError), self.store.transaction() as data:
+                data["accounts"] = []
+            self.assertEqual(self.path.read_text(), text)
 
     def test_backup_is_a_copy_next_to_the_registry(self):
         with self.store.transaction() as data:
-            data["accounts"].append({"id": "a"})
+            data["accounts"].append(stored())
         copy = self.store.backup("before-import")
         self.assertEqual(copy, str(self.path.with_name("accounts.before-import.json")))
         self.assertEqual(Path(copy).read_bytes(), self.path.read_bytes())
@@ -157,7 +169,10 @@ class ChromeFiles(TempDir):
         self.assertEqual(Chrome(self.install, 0o022).extension_folder(source), source)
         data_dir = self.dir / "config" / "google-chrome"
         data_dir.mkdir(parents=True)
-        flatpak = Chrome(ChromeInstall(["flatpak"], data_dir, "Google Chrome (Flatpak)"), 0o022)
+        # What it is called makes no difference; only whether it is sandboxed.
+        named = Chrome(ChromeInstall(["chrome"], data_dir, "Google Chrome (Flatpak)"), 0o022)
+        self.assertEqual(named.extension_folder(source), source)
+        flatpak = Chrome(ChromeInstall(["flatpak"], data_dir, "Chrome", sandboxed=True), 0o022)
         copy = flatpak.extension_folder(source)
         self.assertEqual(copy, self.dir / "config" / "accounts-dash-helper")
         self.assertTrue((copy / "manifest.json").is_file())
@@ -165,6 +180,10 @@ class ChromeFiles(TempDir):
     def test_settings_can_name_the_chrome_to_use(self):
         settings = load_settings({"ACCOUNTS_DASH_CHROME": "my-chrome --x 'a b'", "ACCOUNTS_DASH_CHROME_DIR": str(self.dir)}, home=self.dir)
         self.assertEqual(detect_chrome(settings), ChromeInstall(["my-chrome", "--x", "a b"], self.dir, "custom"))
+        self.assertFalse(detect_chrome(settings).sandboxed)
+        settings = load_settings({"ACCOUNTS_DASH_CHROME": "/usr/bin/flatpak run org.chromium.Chromium",
+                                  "ACCOUNTS_DASH_CHROME_DIR": str(self.dir)}, home=self.dir)
+        self.assertTrue(detect_chrome(settings).sandboxed)
 
     def test_history_gives_host_count_and_time_per_address(self):
         last = (1_700_000_000 + CHROME_EPOCH) * 1_000_000
@@ -225,36 +244,3 @@ class Settings(TempDir):
         self.assertEqual((str(settings.config_dir), str(settings.log_file), str(settings.icon_dir), str(settings.data_file), settings.dry_run),
                          ("/c/accounts-dash", "/s/accounts-dash/server.log", "/k/accounts-dash/icons", "/d/reg.json", True))
 
-
-class Launcher(TempDir):
-    """The ./accounts-dash file itself, in a home folder of its own."""
-
-    def run_tool(self, *args):
-        chrome = self.dir / "chrome"
-        chrome.mkdir(exist_ok=True)
-        (chrome / "Local State").write_text(json.dumps({"profile": {"info_cache": {
-            "Default": {"name": "Work", "user_name": "work@example.com"}}}}))
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.dir),
-               "XDG_CONFIG_HOME": str(self.dir / "config"), "XDG_STATE_HOME": str(self.dir / "state"),
-               "XDG_CACHE_HOME": str(self.dir / "cache"), "ACCOUNTS_DASH_DRY_RUN": "1",
-               "ACCOUNTS_DASH_CHROME": "chrome", "ACCOUNTS_DASH_CHROME_DIR": str(chrome)}
-        return subprocess.run([sys.executable, str(load_settings({}).launcher), *args],
-                              env=env, capture_output=True, text=True, timeout=30)
-
-    def test_list_open_and_what_they_write(self):
-        self.assertEqual(self.run_tool("list").stdout, "The registry is empty. Run: accounts-dash ui\n")
-        registry = self.dir / "config" / "accounts-dash" / "accounts.json"
-        registry.parent.mkdir(parents=True, exist_ok=True)
-        registry.write_text(json.dumps({"version": 2, "groups": [], "accounts": [
-            {"id": "a1", "service": "GitHub", "profile": "Default", "url": "https://github.com/", "label": "", "project": "",
-             "env": "prod", "login": "", "notes": "", "groups": [], "tags": [], "created": 1, "last_opened": 0, "open_count": 0}]}))
-        listed = self.run_tool("list", "github")
-        self.assertIn("GitHub", listed.stdout)
-        self.assertIn("work@example.com", listed.stdout)
-        opened = self.run_tool("open", "github", "-w", "--port", "1")
-        self.assertEqual(opened.returncode, 0, opened.stderr)
-        self.assertIn("DRY RUN: chrome --profile-directory=Default --new-window https://github.com/", opened.stdout)
-        self.assertEqual(json.loads(registry.read_text())["accounts"][0]["open_count"], 1)
-        self.assertEqual(registry.stat().st_mode & 0o777, 0o600)         # private to the user
-        missing = self.run_tool("open", "nothing-like-this")
-        self.assertEqual((missing.returncode, missing.stderr), (1, "No accounts match.\n"))

@@ -70,7 +70,7 @@ class Accounts(Case):
         self.assertEqual([call[1] for call in self.browser.launched], [f"go:{acc['id']}:1", "https://github.com/"])
 
     def test_open_refuses_what_is_not_registered_or_has_lost_its_profile(self):
-        with self.assertRaisesRegex(UserError, "no longer in the registry"):
+        with self.assertRaisesRegex(NotFound, "no longer in the registry"):
             accounts.open_account(self.store, self.browser, "nope")
         acc = self.add(account(profile="Profile 1"))[0]
         gone = FakeBrowser(profiles=[self.browser.profiles()[0]])
@@ -86,8 +86,9 @@ class Accounts(Case):
 
     def test_open_profile_only_opens_profiles_chrome_reports(self):
         accounts.open_profile(self.browser, "Default")
-        with self.assertRaisesRegex(UserError, "Unknown Chrome profile."):
-            accounts.open_profile(self.browser, "--load-extension=/tmp/x")
+        for profile in ("--load-extension=/tmp/x", "", None, 7, ["Default"], {"dir": "Default"}):
+            with self.assertRaisesRegex(UserError, "Unknown Chrome profile.", msg=profile):
+                accounts.open_profile(self.browser, profile)
         self.assertEqual(self.browser.launched, [("Default", None, False, False)])
 
     def test_find_matches_every_word_across_what_describes_the_account(self):
@@ -146,8 +147,10 @@ class TagsIdentitiesServices(Case):
         self.assertEqual(self.store.data["identities"], {"Default": "Work box"})
         identities.set_short_name(self.store, self.browser, "Default", "")
         self.assertEqual(self.store.data["identities"], {})
-        with self.assertRaisesRegex(UserError, "Unknown Chrome profile."):
-            identities.set_short_name(self.store, self.browser, "Nobody", "x")
+        for profile in ("Nobody", None, 7, ["Default"], {"dir": "Default"}):
+            with self.assertRaisesRegex(UserError, "Unknown Chrome profile.", msg=profile):
+                identities.set_short_name(self.store, self.browser, profile, "x")
+        self.assertEqual((self.store.data["identities"], self.store.saves), ({}, 2))
 
     def test_renaming_a_service_renames_it_on_its_accounts(self):
         svc = services.add_service(self.store, {"name": "Wiki", "url": "https://wiki.example/"})

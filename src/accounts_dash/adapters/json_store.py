@@ -58,4 +58,7 @@ class JsonStore:
             data = new_registry()
         except ValueError as exc:
             raise UserError(f"{self.path} is not valid JSON: {exc}")
-        return upgrade(data)
+        try:
+            return upgrade(data)
+        except UserError as exc:
+            raise UserError(f"{self.path} is not a registry this tool can use. {exc}")

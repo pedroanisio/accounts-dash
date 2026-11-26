@@ -124,6 +124,8 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 
 The server listens on 127.0.0.1 only, rejects requests from other websites, and can only open accounts that are in the registry.
 
+If the registry file is damaged, or is some other file, every command stops and says which file it is and what is wrong with it, for example “Account 3 has no text for “url”.” The file is never overwritten in that state.
+
 ## Code
 
 `src/accounts_dash/` is split so that each part imports only the parts listed above it:
@@ -139,16 +141,18 @@ The server listens on 127.0.0.1 only, rejects requests from other websites, and 
 | `app.py` | Builds the adapters and hands them to the rest. The only file that names them |
 | `cli.py` | The commands: `ui`, `serve`, `stop`, `list`, `open`, `helper`, `export`, `import` |
 
-`tests/test_layers.py` fails when a part imports one it should not. To add a route, write a function under `@route(...)` in `server/api.py` that calls a use case. To add a rule, put it in `domain/` and test it there.
+`tests/test_layers.py` fails when a part imports one it should not. It also fails when `domain/`, `ports.py` or `usecases/` import a module outside the short list it allows them, or call something that reads or writes (`open`, `print`, a path's `read_text`, `exists` and the like). It reads the source and runs none of it, so it catches the ordinary mistake and not code that builds a name while it runs. To add a route, write a function under `@route(...)` in `server/api.py` that calls a use case. To add a rule, put it in `domain/` and test it there.
 
 ### Tests
 
 ```sh
-python3 -m unittest            # all of them, about two seconds
+python3 -m unittest            # all of them, about five seconds
 python3 -m unittest tests.test_server -v
 ```
 
-The tests need nothing installed. They never start Chrome and never read or write your registry: the use cases run against the in-memory stand-ins in `tests/fakes.py`, the file adapters work in temporary folders, and the HTTP tests start the server on a free port with those stand-ins behind it.
+The tests need nothing installed. They never start Chrome and never read or write your registry: the use cases run against the in-memory stand-ins in `tests/fakes.py`, the file adapters work in temporary folders, and the HTTP tests start the server on a free port with those stand-ins behind it. `tests/test_cli.py` runs each command the same way, and then runs the `./accounts-dash` file itself (`serve`, `stop`, `ui`, `list`, `open`) with a temporary home folder, a free port and `ACCOUNTS_DASH_DRY_RUN=1`, which prints the Chrome command instead of running it.
+
+They pass on Python 3.9 and on 3.14. On 3.9 one test is skipped: the check that nothing outside the standard library is imported needs the list of standard modules that Python has from 3.10.
 
 These environment variables point the tool somewhere else, which is how to try a change without touching your own data:
 

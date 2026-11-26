@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import secrets
+from typing import Iterable
 
+from .errors import UserError
 from .models import Account, Registry
-from .validation import id_list
+from .validation import FIELD_LIMITS, id_list
 
 VERSION = 2
+OPTIONAL_TEXT = ("label", "project", "env", "login", "notes")     # "" when an older version did not write them
+COUNTERS = ("created", "last_opened", "open_count")
 
 
 def new_id() -> str:
@@ -17,17 +21,57 @@ def new_registry() -> Registry:
     return {"version": VERSION, "accounts": []}
 
 
+def _need_texts(item: object, fields: Iterable[str], what: str) -> None:
+    if not isinstance(item, dict):
+        raise UserError(f"{what} is not an object.")
+    for field in fields:
+        if not isinstance(item.get(field), str):
+            raise UserError(f"{what} has no text for “{field}”.")
+
+
+def _is_texts(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
 def upgrade(data: Registry) -> Registry:
-    """Bring a registry written by an older version up to the current format, in place."""
+    """Bring a registry written by an older version up to the current format, in place.
+
+    Everything else relies on the shape this leaves, so a registry that does not
+    have it is refused here, with the reason, and is never written back.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
+        raise UserError("It has no list of accounts.")
+    if type(data.get("version", 1)) is not int:
+        raise UserError("Its version is not a whole number.")
     # Registries written before groups, tags and custom services existed.
     data.setdefault("groups", [])
     data.setdefault("services", [])
-    for acc in data["accounts"]:
-        acc.setdefault("groups", [])
-        acc.setdefault("tags", [])
+    if not isinstance(data["groups"], list) or not isinstance(data["services"], list):
+        raise UserError("Its groups and services must be lists.")
+    for n, group in enumerate(data["groups"], 1):
+        _need_texts(group, ("id", "name"), f"Group {n}")
+    for n, service in enumerate(data["services"], 1):
+        _need_texts(service, ("id", "name", "url"), f"Service {n}")
+    for n, acc in enumerate(data["accounts"], 1):
+        if isinstance(acc, dict):
+            for field in OPTIONAL_TEXT:
+                acc.setdefault(field, "")
+            acc.setdefault("groups", [])
+            acc.setdefault("tags", [])
+            for field in COUNTERS:
+                acc.setdefault(field, 0)
+        _need_texts(acc, ("id", *FIELD_LIMITS), f"Account {n}")
+        for field in ("groups", "tags"):
+            if not _is_texts(acc[field]):
+                raise UserError(f"Account {n} has something other than a list of text for “{field}”.")
+        for field in COUNTERS:
+            if type(acc[field]) is not int:
+                raise UserError(f"Account {n} has something other than a whole number for “{field}”.")
     # Short names for identities, by Chrome profile folder.
     if not isinstance(data.get("identities"), dict):
         data["identities"] = {}
+    if not all(isinstance(name, str) for name in data["identities"].values()):
+        raise UserError("A short name of an identity is not text.")
     # Until version 2 groups were shown in alphabetical order; since then the
     # order of the list is the order of the lanes, so start from what was shown.
     if data.get("version", 1) < VERSION:
