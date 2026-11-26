@@ -70,14 +70,14 @@ class ServerCase(unittest.TestCase):
         (web / "js" / "notes.txt").write_text("not served")
         (web / "js" / "inner.js").mkdir()
 
-        self.store, self.browser, self.log = MemoryStore(), FakeBrowser(), MemoryHelperLog()
+        self.store, self.browser, self.log, self.notes = MemoryStore(), FakeBrowser(), MemoryHelperLog(), []
         self.server = DashServer(0)                         # any free port
         self.addCleanup(self.server.server_close)
         self.port = self.server.port
         self.server.context = Context(
             store=self.store, browser=self.browser, history=FakeHistory({"Default": [("gitlab.com", 5, 9)]}),
             icons=SiteIcons(self.browser, FakeIconSource({"Default": {"github.com": b"\x89PNG"}}), MemoryIconCache()),
-            helper_log=self.log, tabs=TabReuse(self.browser, self.log, notify=lambda message: None),
+            helper_log=self.log, tabs=TabReuse(self.browser, self.log, notify=self.notes.append),
             web_dir=web, base_url=base_url(self.port))
         thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
@@ -205,7 +205,7 @@ class Api(ServerCase):
         self.assertEqual(self.ask("GET", claim)[0], 404)                    # not the helper
         self.assertEqual(self.ask("GET", claim, headers=helper)[:2],
                          (200, {"app": "accounts-dash", "url": "https://github.com/", "start": "https://github.com/",
-                                "strict": False}))
+                                "strict": False, "switch_to": ""}))
 
     def test_an_account_opened_through_another_address_needs_a_helper_that_knows_of_it(self):
         acc = self.add(url="https://site.example/four", via="https://id.example/switch?to=4")
@@ -217,10 +217,34 @@ class Api(ServerCase):
             self.ask("GET", path, headers=helper)
             return self.ask("GET", path.replace("/accounts-dash/go/", "/api/go/") + version, headers=helper)[:2]
         self.assertEqual(claim("&v=2"), (200, {"app": "accounts-dash", "url": "https://site.example/four",
-                                               "start": "https://id.example/switch?to=4", "strict": False}))
+                                               "start": "https://id.example/switch?to=4", "strict": False,
+                                               "switch_to": ""}))
         self.assertEqual(self.browser.launched, [])
         self.assertEqual(claim("")[0], 409)         # an older helper: the dashboard opens the tab
         self.assertEqual(self.browser.launched, [("Default", "https://id.example/switch?to=4", False, False)])
+
+    def test_the_helper_is_told_which_account_to_pick_and_reports_how_it_went(self):
+        acc = self.add(url="https://www.instagram.com/", switch_to="second.account")
+        helper = {"X-Accounts-Dash-Helper": "1"}
+        self.ask("POST", f"/api/open/{acc['id']}", {})
+        path = self.browser.launched.pop()[1][len(base_url(self.port)):]
+        self.ask("GET", path, headers=helper)
+        claim = path.replace("/accounts-dash/go/", "/api/go/")
+        self.assertEqual(self.ask("GET", claim + "&v=3", headers=helper)[1]["switch_to"], "second.account")
+        report = path.replace("/accounts-dash/go/", "/api/go-outcome/")
+        self.assertEqual(self.ask("GET", report + "&outcome=switched")[0], 404)                      # not the helper
+        self.assertEqual(self.ask("GET", report + "&outcome=made-up", headers=helper)[0], 400)
+        self.assertEqual(self.ask("GET", report, headers=helper)[0], 400)
+        self.assertEqual(self.notes, [])
+        self.assertEqual(self.ask("GET", report + "&outcome=switched", headers=helper)[:2], (200, {}))
+        self.assertEqual(self.notes, ["switch to second.account: done"])
+        self.assertEqual(self.ask("GET", report + "&outcome=switched", headers=helper)[0], 409)      # once
+        # A version that is not a small number is an old helper's.
+        for version in ("&v=abc", "&v=-3", "&v=99999999999999999999", "&v=%C2%B3"):
+            self.ask("POST", f"/api/open/{acc['id']}", {})
+            path = self.browser.launched.pop()[1][len(base_url(self.port)):]
+            self.assertEqual(self.ask("GET", path.replace("/accounts-dash/go/", "/api/go/") + version, headers=helper)[0], 200)
+            self.assertIn("older version", self.notes.pop())
 
     def test_icon_export_import_and_discover(self):
         self.add()

@@ -164,6 +164,9 @@ Install it once in each Chrome profile that should reuse open tabs:
   2. Turn on "Developer mode" (top right).
   3. Click "Load unpacked", press Ctrl+L, paste the folder above and choose it.
 
+After an update, reload it there. To let it switch accounts on Instagram, click its
+icon in Chrome's toolbar and allow it on www.instagram.com.
+
 Profiles:""")
     for prof in app.browser.profiles():
         status = {True: "helper installed", False: "no helper (opens a new tab each time)",

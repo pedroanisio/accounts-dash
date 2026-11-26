@@ -33,6 +33,8 @@ class CleanAccount(unittest.TestCase):
             (account(url="--load-extension=/tmp/x"), "URL must start with http:// or https://."),
             (account(via="--load-extension=/tmp/x"), "The address to open through must start with http:// or https://."),
             (account(via="https://x.example/" + "y" * 2000), "via is longer than 2000 characters."),
+            (account(switch_to="x" * 81), "switch_to is longer than 80 characters."),
+            (account(switch_to=["second.account"]), "switch_to must be text."),
             (account(groups="g1"), "groups must be a list of ids."),
             (account(tags="a,b"), "tags must be a list."),
         ]
@@ -54,6 +56,11 @@ class CleanAccount(unittest.TestCase):
         switch = "https://www.youtube.com/channel_switcher?next=https%3A%2F%2Fstudio.youtube.com%2F"
         self.assertEqual(validation.clean_account(account(), PROFILES)["via"], "")
         self.assertEqual(validation.clean_account(account(via=f" {switch} "), PROFILES)["via"], switch)
+
+    def test_the_name_to_switch_to_is_optional_and_one_line(self):
+        self.assertEqual(validation.clean_account(account(), PROFILES)["switch_to"], "")
+        self.assertEqual(validation.clean_account(account(switch_to=" second.account\n"), PROFILES)["switch_to"], "second.account")
+        self.assertEqual(validation.clean_account(account(switch_to="Small\r\n  Print"), PROFILES)["switch_to"], "Small Print")
 
     def test_keeps_known_groups_once_and_in_order(self):
         acc = validation.clean_account(account(groups=["b", "gone", "a", "b"]), PROFILES, {"a", "b"})

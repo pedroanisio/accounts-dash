@@ -26,6 +26,7 @@
  * @property {string} profile   a Profile's dir; the profile itself may be gone
  * @property {string} url
  * @property {string} via       the address a new tab starts at in place of url (one that switches to the account), or ''
+ * @property {string} switch_to  the account's name in the site's own list of accounts, which the tab helper picks there, or ''
  * @property {string} login
  * @property {string} notes
  * @property {string[]} groups  group ids; a group that was deleted may still be named

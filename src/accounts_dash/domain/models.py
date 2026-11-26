@@ -39,6 +39,7 @@ class Account(TypedDict, total=False):
     profile: str
     url: str
     via: str        # opened in place of url when no tab is reused; "" for none
+    switch_to: str  # the account's name in the site's own list of accounts, for the tab helper to pick; "" for none
     login: str
     notes: str
     groups: list[str]

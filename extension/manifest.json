@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Accounts tab helper",
-  "version": "1.1",
-  "description": "When the local Accounts dashboard opens an account, switches to the tab that is already open instead of adding a second one.",
+  "version": "1.2",
+  "description": "When the local Accounts dashboard opens an account, switches to the tab that is already open instead of adding a second one. On a site you allow it on, it also picks the account in the site's own list.",
   "minimum_chrome_version": "120",
-  "permissions": ["tabs", "webNavigation", "declarativeNetRequestWithHostAccess"],
+  "permissions": ["tabs", "webNavigation", "declarativeNetRequestWithHostAccess", "scripting"],
   "host_permissions": ["http://127.0.0.1/*"],
+  "optional_host_permissions": ["https://www.instagram.com/*"],
   "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "Accounts tab helper: click to let it switch accounts on Instagram" },
   "declarative_net_request": {
     "rule_resources": [{ "id": "mark", "enabled": true, "path": "rules.json" }]
   }

@@ -17,7 +17,6 @@ from ..usecases.tab_reuse import TabReuse
 from .router import BODY_LIMIT, Request, Response, Router
 
 GO_PATH = "/accounts-dash/go/"
-HELPER_VERSION = "2"        # the helper that loads the address an account is opened through
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -105,9 +104,20 @@ def go(ctx: Context, req: Request):
 
 @route("GET", "/api/go/*")
 def go_claim(ctx: Context, req: Request):
+    version = req.query.get("v", "")
     ticket = ctx.tabs.claim(req.params["rest"], req.query.get("t"), req.helper,
-                            knows_start=req.query.get("v") == HELPER_VERSION)
-    return {"app": "accounts-dash", "url": ticket.url, "start": ticket.start, "strict": ticket.strict}
+                            version=int(version) if version.isascii() and version.isdigit() and len(version) < 4 else 1)
+    return {"app": "accounts-dash", "url": ticket.url, "start": ticket.start, "strict": ticket.strict,
+            "switch_to": ticket.switch_to}
+
+
+# The helper's requests come from the extension, not from the dashboard's page, so they
+# cannot pass the check on where a change comes from. This one changes nothing but the
+# log, and like the one above it needs the helper's mark and the ticket.
+@route("GET", "/api/go-outcome/*")
+def go_outcome(ctx: Context, req: Request):
+    ctx.tabs.report(req.params["rest"], req.query.get("t"), req.helper, req.query.get("outcome"))
+    return {}
 
 
 # ── Export and import ─────────────────────────────────────────────────────

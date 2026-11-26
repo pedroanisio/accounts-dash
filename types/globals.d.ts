@@ -16,10 +16,32 @@ declare namespace chrome {
       pendingUrl?: string;
       incognito: boolean;
       lastAccessed?: number;
+      status?: string;
+      discarded?: boolean;
     }
     function query(filter: object): Promise<Tab[]>;
     function update(tabId: number | undefined, change: { url?: string, active?: boolean }): Promise<Tab | undefined>;
     function remove(tabId: number): Promise<void>;
+    type Updated = (tabId: number, change: { status?: string }, tab: Tab) => void;
+    const onUpdated: {
+      addListener(listener: Updated): void;
+      removeListener(listener: Updated): void;
+    };
+  }
+  namespace scripting {
+    function executeScript<Args extends unknown[], Result>(injection: {
+      target: { tabId: number }, func: (...args: Args) => Result, args: Args,
+    }): Promise<{ result?: Awaited<Result> }[]>;
+  }
+  namespace permissions {
+    function contains(permissions: { origins: string[] }): Promise<boolean>;
+    function request(permissions: { origins: string[] }): Promise<boolean>;
+  }
+  namespace action {
+    function setBadgeText(details: { text: string }): Promise<void>;
+    const onClicked: {
+      addListener(listener: () => void): void;
+    };
   }
   namespace windows {
     function update(windowId: number, change: { focused?: boolean }): Promise<unknown>;

@@ -76,7 +76,7 @@ How it decides:
 - When several tabs match, a tab under the account's own URL comes first, then the one you used last. Incognito tabs are never used.
 - Shift+click still opens a new window, and a profile without the helper keeps opening new tabs.
 
-An identity's page shows "reuses open tabs" once an account was opened there through the helper, and `./accounts-dash helper` lists every profile. The helper only compares tab addresses inside Chrome; it sends none of them anywhere. It asks for four things: the "tabs" permission to read those addresses, "webNavigation" to see the dashboard open an account, "declarativeNetRequestWithHostAccess" to mark that one request so the dashboard knows the helper is there, and access to `http://127.0.0.1` to talk to the dashboard. If the helper does not answer within 3 seconds, the dashboard opens a new tab as before.
+An identity's page shows "reuses open tabs" once an account was opened there through the helper, and `./accounts-dash helper` lists every profile. The helper only compares tab addresses inside Chrome; it sends none of them anywhere. It asks for five things: the "tabs" permission to read those addresses, "webNavigation" to see the dashboard open an account, "declarativeNetRequestWithHostAccess" to mark that one request so the dashboard knows the helper is there, access to `http://127.0.0.1` to talk to the dashboard, and "scripting", which does nothing until you allow the helper on a site (see "Switch to" below). If the helper does not answer within 3 seconds, the dashboard opens a new tab as before.
 
 ### Open through
 
@@ -88,6 +88,25 @@ For a YouTube Studio channel there are two such addresses:
 - `https://www.youtube.com/signin?action_handle_signin=true&authuser=0&pageid=<number>&next=<the channel's Studio URL>&skip_identity_prompt=true` switches without asking. The number belongs to the channel: after you switch to it in YouTube, Chrome's history holds an address with `pageid=`. Leave `pageid` out for the channel of the Google account itself. `authuser` is the position of the Google account among those signed in to the profile, 0 for the first.
 
 The tab helper loads this address from version 1.1 on. With an older one the dashboard opens a new tab for such an account; reload the helper on `chrome://extensions` to reuse tabs again.
+
+### Switch to
+
+Other services have no address that switches accounts: you pick the account in a list on the page. Instagram is one. For such an account, fill in "Switch to" with the account's name in that list (on Instagram, the user name), and the tab helper picks it for you when another account is in use. It needs the helper, version 1.2 or later, and it works on Instagram only.
+
+To set it up, in each Chrome profile that has such accounts:
+
+1. Reload the helper on `chrome://extensions` if it was installed before version 1.2.
+2. Click the helper's icon in Chrome's toolbar (it may be under the puzzle-piece button) and allow it on `www.instagram.com`. Until then it opens the account without switching, and its icon shows a "!".
+3. Give each Instagram account `https://www.instagram.com/` as its URL and its user name as "Switch to".
+
+What happens when you open such an account:
+
+- The helper uses a tab on Instagram's start page, or loads that page in the new tab. Only the start page shows which account is in use, with "Switch" beside it, so a tab elsewhere on Instagram is not reused. The window has to be wide enough for the column that holds "Switch".
+- If the account is in use already, nothing more happens. Otherwise the helper clicks "Switch", then the account's name in the list that opens, and looks until the page shows that account.
+- All Instagram tabs of a profile share the account in use. A tab that was open before the switch shows the other account until it is reloaded.
+- The helper tells the dashboard how it went, and the dashboard writes one line to `~/.local/state/accounts-dash/server.log`, such as "switch to <name>: done" or "switch to <name>: it is not in the site's list of accounts". When the name is not in the list, the list stays open for you to pick from.
+
+The helper finds "Switch" and the account by the words on the page, in English. When Instagram changes its page, or shows it in another language, the helper stops finding them and the log says which step failed; the account still opens. On the page it reads only that row and that list, and it reports the outcome and nothing else. Access to Instagram's pages is optional and is taken back on the helper's details page on `chrome://extensions`.
 
 From a terminal:
 
@@ -127,7 +146,7 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 
 - It does not know whether you are signed in. "Opened 2 h ago" means opened from here, not that the session is still valid.
 - In a profile without the tab helper it opens a new tab each time (see "Reuse open tabs").
-- Two accounts on the same service under the same identity share one session. Use a team or organization URL to land in the right one, where the service has such a URL, or an address that switches to it (see "Open through").
+- Two accounts on the same service under the same identity share one session. Use a team or organization URL to land in the right one, where the service has such a URL, or an address that switches to it (see "Open through"). On Instagram the tab helper can pick the account on the page (see "Switch to").
 
 ## Files
 

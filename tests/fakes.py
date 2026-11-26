@@ -121,7 +121,7 @@ def stored(id="a", **more):
     return {"id": id, "service": "GitHub", "profile": "Default", "url": "https://github.com/", **more}
 
 
-FILLED = {"label": "", "project": "", "env": "", "via": "", "login": "", "notes": "", "groups": [], "tags": [],
+FILLED = {"label": "", "project": "", "env": "", "via": "", "switch_to": "", "login": "", "notes": "", "groups": [], "tags": [],
           "created": 0, "last_opened": 0, "open_count": 0}     # what reading the registry adds to it
 
 

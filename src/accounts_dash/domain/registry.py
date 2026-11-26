@@ -9,7 +9,7 @@ from .models import Account, Registry
 from .validation import FIELD_LIMITS, id_list, is_web_url
 
 VERSION = 2
-OPTIONAL_TEXT = ("label", "project", "env", "via", "login", "notes")     # "" when an older version did not write them
+OPTIONAL_TEXT = ("label", "project", "env", "via", "switch_to", "login", "notes")   # "" when an older version did not write them
 COUNTERS = ("created", "last_opened", "open_count")
 
 

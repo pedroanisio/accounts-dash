@@ -11,7 +11,7 @@ from .models import Account, Group, Profile, Registry
 TAG_LIMIT, MAX_TAGS = 24, 12
 NICK_LIMIT = 40
 FIELD_LIMITS = {"service": 60, "label": 80, "project": 60, "env": 24,
-                "profile": 64, "url": 2000, "via": 2000, "login": 120, "notes": 500}
+                "profile": 64, "url": 2000, "via": 2000, "switch_to": 80, "login": 120, "notes": 500}
 
 
 def is_web_url(url: object) -> bool:
@@ -61,6 +61,7 @@ def clean_account(raw: object, profiles: Iterable[Profile], group_ids: Collectio
             raise UserError(f"{field} is longer than {limit} characters.")
         acc[field] = value  # type: ignore[literal-required]
     acc["env"] = acc["env"].lower()
+    acc["switch_to"] = " ".join(acc["switch_to"].split())      # one line: it is written to the log
     if not acc["service"]:
         raise UserError("Service is required.")
     if acc["profile"] not in {p["dir"] for p in profiles}:
