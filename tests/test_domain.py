@@ -1,0 +1,154 @@
+import unittest
+
+from accounts_dash.domain import hosts, icons, registry, validation
+from accounts_dash.domain.catalog import BUILTIN_SERVICES, all_services
+from accounts_dash.domain.errors import UserError
+
+from .fakes import HOME, WORK, account
+
+PROFILES = [WORK, HOME]
+
+
+class CleanAccount(unittest.TestCase):
+    def test_trims_text_and_lowers_the_environment(self):
+        acc = validation.clean_account(account(service="  GitHub ", env="PROD", label=" main "), PROFILES)
+        self.assertEqual((acc["service"], acc["env"], acc["label"]), ("GitHub", "prod", "main"))
+        self.assertEqual(acc["notes"], "")
+        self.assertNotIn("groups", acc)     # only set when the request names them
+        self.assertNotIn("tags", acc)
+
+    def test_rejections(self):
+        cases = [
+            ("not an object", "Expected an account object."),
+            (account(service=" "), "Service is required."),
+            (account(service=7), "service must be text."),
+            (account(label="x" * 81), "label is longer than 80 characters."),
+            (account(profile="Nobody"), "Pick one of the Chrome profiles as the identity."),
+            (account(url="javascript:alert(1)"), "URL must start with http:// or https://."),
+            (account(url="file:///etc/passwd"), "URL must start with http:// or https://."),
+            (account(url="https://"), "URL must start with http:// or https://."),
+            (account(groups="g1"), "groups must be a list of ids."),
+            (account(tags="a,b"), "tags must be a list."),
+        ]
+        for raw, message in cases:
+            with self.subTest(message=message), self.assertRaises(UserError) as caught:
+                validation.clean_account(raw, PROFILES)
+            self.assertEqual(str(caught.exception), message)
+
+    def test_keeps_known_groups_once_and_in_order(self):
+        acc = validation.clean_account(account(groups=["b", "gone", "a", "b"]), PROFILES, {"a", "b"})
+        self.assertEqual(acc["groups"], ["b", "a"])
+
+
+class Tags(unittest.TestCase):
+    def test_lower_case_single_spaces_no_repeats_no_empties(self):
+        self.assertEqual(validation.clean_tags(["  Billing  Team ", "billing team", "", "Ops"]),
+                         ["billing team", "ops"])
+
+    def test_rejections(self):
+        for value, message in [(["a,b"], "A tag cannot contain a comma."),
+                               ([3], "A tag must be text."),
+                               (["x" * 25], f"The tag “{'x' * 25}” is longer than 24 characters."),
+                               ([str(i) for i in range(13)], "An account can have at most 12 tags.")]:
+            with self.subTest(message=message), self.assertRaises(UserError) as caught:
+                validation.clean_tags(value)
+            self.assertEqual(str(caught.exception), message)
+
+
+class Names(unittest.TestCase):
+    def test_service_cannot_repeat_a_built_in_or_an_own_one(self):
+        data = registry.upgrade({"accounts": [], "services": [{"id": "s1", "name": "Wiki", "url": "https://w.example/"}]})
+        with self.assertRaisesRegex(UserError, "already a built-in service"):
+            validation.clean_service({"name": "github", "url": "https://x.example/"}, data)
+        with self.assertRaisesRegex(UserError, "already a service called “wiki”"):
+            validation.clean_service({"name": "wiki", "url": "https://x.example/"}, data)
+        # The service being edited may keep its own name.
+        self.assertEqual(validation.clean_service({"name": " Wiki ", "url": " https://w2.example/ "}, data, skip_id="s1"),
+                         ("Wiki", "https://w2.example/"))
+
+    def test_group_name(self):
+        groups = [{"id": "g1", "name": "Client A"}]
+        with self.assertRaisesRegex(UserError, "already a group called “client a”"):
+            validation.clean_group_name({"name": "client a"}, groups)
+        self.assertEqual(validation.clean_group_name({"name": " client a "}, groups, skip_id="g1"), "client a")
+        with self.assertRaisesRegex(UserError, "Give the group a name."):
+            validation.clean_group_name({"name": "  "}, groups)
+
+    def test_short_name(self):
+        self.assertEqual(validation.clean_nick("  My   work "), "My work")
+        with self.assertRaises(UserError):
+            validation.clean_nick("x" * 41)
+
+    def test_count_accepts_only_whole_numbers_from_zero(self):
+        self.assertEqual([validation.count(v, 9) for v in (5, 0, -1, True, "5", 1.5, None)],
+                         [5, 0, 9, 9, 9, 9, 9])
+
+
+class Registry(unittest.TestCase):
+    def test_upgrade_fills_what_older_versions_did_not_write(self):
+        data = registry.upgrade({"accounts": [{"id": "a"}], "groups": [{"id": "1", "name": "b"}, {"id": "2", "name": "A"}]})
+        self.assertEqual(data["version"], 2)
+        self.assertEqual([g["name"] for g in data["groups"]], ["A", "b"])   # the order that was shown
+        self.assertEqual(data["accounts"][0], {"id": "a", "groups": [], "tags": []})
+        self.assertEqual((data["services"], data["identities"]), ([], {}))
+
+    def test_upgrade_leaves_the_lane_order_of_a_current_registry(self):
+        data = registry.upgrade({"version": 2, "accounts": [], "groups": [{"id": "1", "name": "b"}, {"id": "2", "name": "A"}]})
+        self.assertEqual([g["name"] for g in data["groups"]], ["b", "A"])
+
+    def test_set_members_makes_the_group_exactly_these_accounts(self):
+        data = {"accounts": [{"id": "a", "groups": ["g"]}, {"id": "b", "groups": []}, {"id": "c", "groups": ["g", "h"]}]}
+        registry.set_members(data, "g", ["b", "c"])
+        self.assertEqual([a["groups"] for a in data["accounts"]], [[], ["g"], ["g", "h"]])
+
+    def test_account_title(self):
+        self.assertEqual(registry.account_title({"service": "AWS", "label": "prod"}), "AWS · prod")
+        self.assertEqual(registry.account_title({"service": "AWS", "label": ""}), "AWS")
+
+
+class Hosts(unittest.TestCase):
+    def test_url_host(self):
+        self.assertEqual(hosts.url_host("https://App.Example.com:8443/x?y"), "app.example.com")
+        for bad in (None, "", "nonsense", "http://[bad", "https://exa_mple.com/", "https://../x"):
+            self.assertEqual(hosts.url_host(bad), "", bad)
+
+    def test_a_host_name_can_never_be_a_path(self):
+        for bad in ("../../etc/passwd", "a/b", "a..b", ".a", "a.", "A.com", "", "x" * 254):
+            self.assertFalse(hosts.is_host(bad), bad)
+        self.assertTrue(hosts.is_host("a-b.example.com"))
+
+
+class Catalog(unittest.TestCase):
+    def test_own_services_come_after_the_built_in_ones(self):
+        data = {"services": [{"id": "s", "name": "Wiki", "url": "https://wiki.example.com/start"}]}
+        self.assertEqual(all_services(data)[-1], ("Wiki", "https://wiki.example.com/start", ["wiki.example.com"]))
+        self.assertEqual(len(all_services(data)), len(BUILTIN_SERVICES) + 1)
+
+    def test_built_in_names_are_unique_and_urls_are_https(self):
+        names = [n.lower() for n, _u, _h in BUILTIN_SERVICES]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(all(u.startswith("https://") and hosts.url_host(u) for _n, u, _h in BUILTIN_SERVICES))
+
+
+class Icons(unittest.TestCase):
+    PNG = icons.PNG_MAGIC
+
+    def test_targets(self):
+        targets = icons.icon_targets([("AWS", "https://console.aws.amazon.com/", ["console.aws.amazon.com", ".console.aws.amazon.com"])],
+                                     [{"url": "https://wiki.example.com/x"}, {"url": "nonsense"}])
+        self.assertEqual(targets, {"console.aws.amazon.com": {".console.aws.amazon.com"}, "wiki.example.com": set()})
+
+    def test_a_direct_match_beats_a_more_used_alias(self):
+        votes = icons.IconVotes({"a.example": {"b.example", ".c.example"}})
+        for _ in range(3):
+            votes.add("b.example", "alias-icon")
+        votes.add("x.c.example", "suffix-icon")
+        votes.add("a.example", "own-icon")
+        votes.add("elsewhere.example", "ignored")
+        self.assertEqual(list(votes.ranked()), [("a.example", ["own-icon", "alias-icon", "suffix-icon"])])
+
+    def test_pick_the_smallest_sharp_picture(self):
+        small, sharp, big = self.PNG + b"16", self.PNG + b"32", self.PNG + b"64"
+        self.assertEqual(icons.pick_bitmap([(16, small), (64, big), (32, sharp)]), sharp)
+        self.assertEqual(icons.pick_bitmap([(16, small), (None, self.PNG)]), small)     # none sharp: the largest
+        self.assertIsNone(icons.pick_bitmap([(32, b"GIF89a"), (32, None), (32, self.PNG + b"x" * icons.ICON_BYTES)]))

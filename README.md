@@ -11,7 +11,7 @@ This is a proof of concept. It uses the Chrome profiles you already have: one pr
 ./accounts-dash stop     # stop the background server
 ```
 
-The dashboard is at http://127.0.0.1:8377/. It needs Python 3 and Chrome, nothing else.
+The dashboard is at http://127.0.0.1:8377/. It needs Linux, Python 3.9 or later and Chrome, nothing else. There is nothing to install: `./accounts-dash` runs the code in `src/` from this folder.
 
 ## Use it
 
@@ -110,7 +110,9 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 
 | Path | What it holds |
 |---|---|
-| `accounts-dash` | Server and command-line tool (Python standard library) |
+| `accounts-dash` | Starts the tool. It only adds `src/` to Python's path and calls the command line |
+| `src/accounts_dash/` | Server and command-line tool (Python standard library), in layers. See "Code" below |
+| `tests/` | Tests. `python3 -m unittest` runs them |
 | `web/` | Dashboard page, with the bundled brand icons in `web/icons.js` |
 | `tools/gen-icons.py` | Rebuilds `web/icons.js` |
 | `extension/` | The tab helper for Chrome. With the Flatpak Chrome, `./accounts-dash helper` copies it to `~/.var/app/com.google.Chrome/config/accounts-dash-helper`, where that Chrome can read it; run the command again after changing the extension |
@@ -121,3 +123,38 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 | `~/.local/state/accounts-dash/server.log` | Server log |
 
 The server listens on 127.0.0.1 only, rejects requests from other websites, and can only open accounts that are in the registry.
+
+## Code
+
+`src/accounts_dash/` is split so that each part imports only the parts listed above it:
+
+| Part | What it holds |
+|---|---|
+| `config.py` | Paths and the environment variables that override them |
+| `domain/` | The rules, as plain functions with no files, network or Chrome: what a valid account, tag, group or service is, the built-in services, the registry's shape and its upgrade from older versions, host names, how a site icon is chosen |
+| `ports.py` | The interfaces the use cases need from outside: a registry store, a browser, a history reader, an icon source, an icon cache, the helper log |
+| `usecases/` | One function per thing the tool does (add an account, open it, import a file, suggest from history, reuse a tab). Each is given the interfaces it needs as arguments |
+| `adapters/` | The real things behind the interfaces: the JSON file with its lock, Chrome and its profiles, Chrome's History and Favicons files, the icon folder, `helper.json` |
+| `server/` | `router.py` matches a request to a function, `api.py` is the table of routes, `transport.py` is HTTP itself: who may ask, reading the body, sending the answer |
+| `app.py` | Builds the adapters and hands them to the rest. The only file that names them |
+| `cli.py` | The commands: `ui`, `serve`, `stop`, `list`, `open`, `helper`, `export`, `import` |
+
+`tests/test_layers.py` fails when a part imports one it should not. To add a route, write a function under `@route(...)` in `server/api.py` that calls a use case. To add a rule, put it in `domain/` and test it there.
+
+### Tests
+
+```sh
+python3 -m unittest            # all of them, about two seconds
+python3 -m unittest tests.test_server -v
+```
+
+The tests need nothing installed. They never start Chrome and never read or write your registry: the use cases run against the in-memory stand-ins in `tests/fakes.py`, the file adapters work in temporary folders, and the HTTP tests start the server on a free port with those stand-ins behind it.
+
+These environment variables point the tool somewhere else, which is how to try a change without touching your own data:
+
+| Variable | What it changes |
+|---|---|
+| `ACCOUNTS_DASH_DATA` | The registry file |
+| `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` | Where the registry, the log and pid files, and the icon folder go |
+| `ACCOUNTS_DASH_CHROME` with `ACCOUNTS_DASH_CHROME_DIR` | The browser command and its user data folder, in place of the detected Chrome |
+| `ACCOUNTS_DASH_DRY_RUN=1` | Print the browser command instead of running it |
