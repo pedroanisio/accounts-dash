@@ -18,6 +18,7 @@ BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Firebase", "https://console.firebase.google.com/", ["console.firebase.google.com"]),
     ("Google AI Studio", "https://aistudio.google.com/", ["aistudio.google.com"]),
     ("YouTube", "https://www.youtube.com/", ["www.youtube.com", "youtube.com", "m.youtube.com"]),
+    ("YouTube Studio", "https://studio.youtube.com/", ["studio.youtube.com"]),
     ("Claude", "https://claude.ai/", ["claude.ai"]),
     ("Claude Console", "https://platform.claude.com/", ["platform.claude.com", "console.anthropic.com"]),
     ("ChatGPT", "https://chatgpt.com/", ["chatgpt.com"]),
