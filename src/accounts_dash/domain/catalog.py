@@ -59,6 +59,7 @@ BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Hugging Face", "https://huggingface.co/", ["huggingface.co"]),
     ("Facebook", "https://www.facebook.com/", ["www.facebook.com", "facebook.com", "m.facebook.com"]),
     ("Meta Business", "https://business.facebook.com/", ["business.facebook.com"]),
+    ("Instagram", "https://www.instagram.com/", ["www.instagram.com", "instagram.com"]),
     ("Namecheap", "https://ap.www.namecheap.com/", ["ap.www.namecheap.com"]),
     ("GoDaddy", "https://account.godaddy.com/", ["account.godaddy.com", "dcc.godaddy.com"]),
     ("Twilio", "https://console.twilio.com/", ["console.twilio.com"]),
