@@ -1,0 +1,14 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [{ "header": "X-Accounts-Dash-Helper", "operation": "set", "value": "1" }]
+    },
+    "condition": {
+      "regexFilter": "^http://127\\.0\\.0\\.1(:[0-9]+)?/accounts-dash/go/",
+      "resourceTypes": ["main_frame"]
+    }
+  }
+]

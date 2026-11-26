@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accounts</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="side" aria-label="Projects, groups and identities">
+    <h1>Accounts</h1>
+    <div id="nav" class="nav"></div>
+    <div class="side-foot">
+      <div class="side-actions">
+        <a id="btn-export" class="button" href="/api/export" download>Export</a>
+        <button type="button" id="btn-import">Import</button>
+      </div>
+      <p id="summary" class="summary"></p>
+    </div>
+  </nav>
+
+  <main>
+    <div class="bar">
+      <input id="search" type="search" aria-label="Search accounts" placeholder="Search service, project, group, tag, environment or identity" autocomplete="off" spellcheck="false" autofocus>
+      <button type="button" id="btn-discover">Suggest from history</button>
+      <button type="button" id="btn-add" class="primary">Add account</button>
+    </div>
+    <p id="banner" class="banner" hidden></p>
+    <div id="page-head" class="page-head"></div>
+    <div id="page"></div>
+    <p class="hint"><kbd>Enter</kbd> open &nbsp; <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>Shift</kbd>+click open in a new window &nbsp; <kbd>↑</kbd><kbd>↓</kbd> select &nbsp; <kbd>/</kbd> search &nbsp; <kbd>Esc</kbd> clear</p>
+    <p class="hint">Drag a card onto a lane to add it to that group, with <kbd>Shift</kbd> to move it. Drag a lane by its name to reorder the lanes.</p>
+  </main>
+</div>
+
+<dialog id="dlg-account">
+  <form id="form-account" method="dialog">
+    <h2 id="dlg-account-title">Add account</h2>
+    <div class="field">
+      <label for="account-service">Service</label>
+      <div class="combo with-icon">
+        <span id="account-service-icon" class="combo-icon"></span>
+        <input id="account-service" name="service" required maxlength="60" placeholder="Choose a service or type a name"
+          autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="service-options">
+        <button type="button" class="combo-toggle" tabindex="-1" aria-label="Show the list"></button>
+        <ul id="service-options" class="combo-list" role="listbox" aria-label="Services" hidden></ul>
+      </div>
+    </div>
+    <label>Account name <span class="opt">optional</span>
+      <input name="label" maxlength="80" placeholder="Production team">
+    </label>
+    <div class="two">
+      <div class="field">
+        <label for="account-project">Project <span class="opt">optional</span></label>
+        <div class="combo">
+          <input id="account-project" name="project" maxlength="60" placeholder="Atlas"
+            autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="project-options">
+          <button type="button" class="combo-toggle" tabindex="-1" aria-label="Show the list"></button>
+          <ul id="project-options" class="combo-list" role="listbox" aria-label="Projects" hidden></ul>
+        </div>
+      </div>
+      <div class="field">
+        <label for="account-env">Environment <span class="opt">optional</span></label>
+        <div class="combo">
+          <input id="account-env" name="env" maxlength="24" placeholder="production"
+            autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="env-options">
+          <button type="button" class="combo-toggle" tabindex="-1" aria-label="Show the list"></button>
+          <ul id="env-options" class="combo-list" role="listbox" aria-label="Environments" hidden></ul>
+        </div>
+      </div>
+    </div>
+    <fieldset id="account-groups" class="checks" hidden>
+      <legend>Groups <span class="opt">optional</span></legend>
+      <div id="account-groups-list"></div>
+    </fieldset>
+    <label>Tags <span class="opt">optional</span>
+      <input name="tags" maxlength="300" placeholder="billing, client-facing" autocomplete="off" spellcheck="false">
+      <small>Separate tags with commas.</small>
+    </label>
+    <div id="tag-picks" class="picks" hidden></div>
+    <label>Identity (Chrome profile)
+      <select name="profile" required></select>
+    </label>
+    <label>URL
+      <input name="url" type="url" required maxlength="2000" placeholder="https://cloud.digitalocean.com/">
+      <small>If the service has a team or organization link, use it so you land in the right one.</small>
+    </label>
+    <label>Sign-in <span class="opt">optional</span>
+      <input name="login" maxlength="120" placeholder="Leave empty for Google sign-in with this identity">
+    </label>
+    <label>Notes <span class="opt">optional</span>
+      <textarea name="notes" maxlength="500" rows="2"></textarea>
+    </label>
+    <p class="form-error" id="account-error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btn-delete" class="danger" hidden>Delete</button>
+      <span class="spacer"></span>
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-group">
+  <form id="form-group" method="dialog">
+    <h2 id="dlg-group-title">New group</h2>
+    <label>Group name
+      <input id="group-name" required maxlength="60" placeholder="Daily start">
+    </label>
+    <label id="group-position-field" hidden>Lane position
+      <select id="group-position"></select>
+    </label>
+    <p class="dlg-note">Tick the accounts that belong to this group. Each group is a lane on the pages. An account keeps its project and can be in several groups.</p>
+    <div id="group-accounts" class="check-list"></div>
+    <p class="form-error" id="group-error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btn-group-delete" class="danger" hidden>Delete group</button>
+      <span class="spacer"></span>
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-service">
+  <form id="form-service" method="dialog">
+    <h2 id="dlg-service-title">New service</h2>
+    <div class="field">
+      <label for="service-name">Service name</label>
+      <div class="combo with-icon">
+        <span id="service-name-icon" class="combo-icon"></span>
+        <input id="service-name" required maxlength="60" placeholder="Grafana" autocomplete="off" spellcheck="false">
+      </div>
+      <small>A well-known name gets its icon. Otherwise the site’s own icon is used once you have visited it in Chrome.</small>
+    </div>
+    <label>Start URL
+      <input id="service-url" type="url" required maxlength="2000" placeholder="https://grafana.example.com/">
+      <small>Filled in when you add an account on this service, and looked for by “Suggest from history”.</small>
+    </label>
+    <p class="form-error" id="service-error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btn-service-delete" class="danger" hidden>Remove service</button>
+      <span class="spacer"></span>
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-tag">
+  <form id="form-tag" method="dialog">
+    <h2>Rename tag</h2>
+    <label>Tag
+      <input id="tag-name" required maxlength="24" autocomplete="off" spellcheck="false">
+      <small>Renaming to a tag that already exists merges the two.</small>
+    </label>
+    <p class="form-error" id="tag-error" hidden></p>
+    <div class="actions">
+      <button type="button" id="btn-tag-remove" class="danger">Remove tag</button>
+      <span class="spacer"></span>
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-identity">
+  <form id="form-identity" method="dialog">
+    <h2>Short name</h2>
+    <label>Short name for <span id="identity-who"></span>
+      <input id="identity-name" maxlength="40" placeholder="Personal" autocomplete="off">
+      <small>Shown on cards and in lists in place of the email. Leave it empty to show the email again. The Chrome profile itself is not renamed.</small>
+    </label>
+    <p class="form-error" id="identity-error" hidden></p>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-import">
+  <form id="form-import" method="dialog">
+    <h2>Import</h2>
+    <label>Export file
+      <input id="import-file" type="file" accept=".json,application/json">
+      <small>A file made with Export here or on another computer. Accounts are matched to this computer’s Chrome profiles by identity email.</small>
+    </label>
+    <fieldset class="checks">
+      <legend>What to do with what is here now</legend>
+      <div>
+        <label><input type="radio" name="mode" value="merge" checked> Keep it and add the file</label>
+        <label><input type="radio" name="mode" value="replace"> Replace it with the file</label>
+      </div>
+    </fieldset>
+    <div id="import-summary" class="import-summary" hidden></div>
+    <p class="form-error" id="import-error" hidden></p>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary" id="btn-import-run" disabled>Import</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-discover">
+  <form id="form-discover" method="dialog">
+    <h2>Suggestions from Chrome history</h2>
+    <p class="dlg-note">Services each identity has visited. A visit is not proof of an account, so untick what does not belong.</p>
+    <div id="discover-list" class="check-list"></div>
+    <p class="form-error" id="discover-error" hidden></p>
+    <div class="actions">
+      <span class="spacer"></span>
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary" id="btn-discover-add">Add selected</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="/icons.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

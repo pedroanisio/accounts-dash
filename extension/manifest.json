@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Accounts tab helper",
+  "version": "1.0",
+  "description": "When the local Accounts dashboard opens an account, switches to the tab that is already open instead of adding a second one.",
+  "minimum_chrome_version": "120",
+  "permissions": ["tabs", "webNavigation", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "worker.js" },
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "mark", "enabled": true, "path": "rules.json" }]
+  }
+}

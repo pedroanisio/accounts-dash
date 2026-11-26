@@ -1,0 +1,1330 @@
+#!/usr/bin/python3
+"""accounts-dash: see which identity owns which service account, and open it
+in the matching Chrome profile.
+
+Standard library only. The server binds to 127.0.0.1 and can only launch
+accounts that are in the registry, in profiles Chrome itself reports.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOME = Path.home()
+ROOT = Path(__file__).resolve().parent
+WEB = ROOT / "web"
+DEFAULT_PORT = 8377
+
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "accounts-dash"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "accounts-dash"
+DATA_FILE = Path(os.environ.get("ACCOUNTS_DASH_DATA") or CONFIG_DIR / "accounts.json")
+ICON_DIR = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "accounts-dash" / "icons"
+DRY_RUN = os.environ.get("ACCOUNTS_DASH_DRY_RUN") == "1"
+
+# Everything this tool writes is private to the user: files 0600, directories 0700.
+USER_UMASK = os.umask(0o077)
+
+
+def harden():
+    """Tighten directories and files created before the private umask was in place."""
+    for folder in (CONFIG_DIR, STATE_DIR):
+        if folder.is_dir():
+            folder.chmod(0o700)
+            for child in folder.iterdir():
+                if child.is_file():
+                    child.chmod(0o600)
+
+# Services offered as presets and looked for by "Suggest from history".
+# (name, start URL, hosts). A host starting with "." matches any subdomain.
+SERVICES = [
+    ("Gmail", "https://mail.google.com/", ["mail.google.com"]),
+    ("Outlook", "https://outlook.live.com/mail/",
+     ["outlook.live.com", "outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"]),
+    ("Google Cloud", "https://console.cloud.google.com/", ["console.cloud.google.com"]),
+    ("Google Admin", "https://admin.google.com/", ["admin.google.com"]),
+    ("Google Ads", "https://ads.google.com/", ["ads.google.com"]),
+    ("Google Analytics", "https://analytics.google.com/", ["analytics.google.com"]),
+    ("Firebase", "https://console.firebase.google.com/", ["console.firebase.google.com"]),
+    ("Google AI Studio", "https://aistudio.google.com/", ["aistudio.google.com"]),
+    ("Claude", "https://claude.ai/", ["claude.ai"]),
+    ("Claude Console", "https://platform.claude.com/", ["platform.claude.com", "console.anthropic.com"]),
+    ("ChatGPT", "https://chatgpt.com/", ["chatgpt.com"]),
+    ("OpenAI Platform", "https://platform.openai.com/", ["platform.openai.com"]),
+    ("DigitalOcean", "https://cloud.digitalocean.com/", ["cloud.digitalocean.com"]),
+    ("AWS", "https://console.aws.amazon.com/", ["console.aws.amazon.com", ".console.aws.amazon.com"]),
+    ("Azure", "https://portal.azure.com/", ["portal.azure.com"]),
+    ("Cloudflare", "https://dash.cloudflare.com/", ["dash.cloudflare.com"]),
+    ("Hetzner", "https://console.hetzner.cloud/", ["console.hetzner.cloud", "console.hetzner.com"]),
+    ("GitHub", "https://github.com/", ["github.com"]),
+    ("GitLab", "https://gitlab.com/", ["gitlab.com"]),
+    ("Vercel", "https://vercel.com/dashboard", ["vercel.com"]),
+    ("Netlify", "https://app.netlify.com/", ["app.netlify.com"]),
+    ("Render", "https://dashboard.render.com/", ["dashboard.render.com"]),
+    ("Railway", "https://railway.com/dashboard", ["railway.com", "railway.app"]),
+    ("Fly.io", "https://fly.io/dashboard", ["fly.io"]),
+    ("Supabase", "https://supabase.com/dashboard", ["supabase.com", "app.supabase.com"]),
+    ("MongoDB Atlas", "https://cloud.mongodb.com/", ["cloud.mongodb.com"]),
+    ("Stripe", "https://dashboard.stripe.com/", ["dashboard.stripe.com"]),
+    ("Sentry", "https://sentry.io/", ["sentry.io", ".sentry.io"]),
+    ("Datadog", "https://app.datadoghq.com/", ["app.datadoghq.com"]),
+    ("Docker Hub", "https://hub.docker.com/", ["hub.docker.com"]),
+    ("npm", "https://www.npmjs.com/", ["www.npmjs.com"]),
+    ("Slack", "https://app.slack.com/", ["app.slack.com"]),
+    ("Notion", "https://www.notion.so/", ["www.notion.so", "notion.so"]),
+    ("Linear", "https://linear.app/", ["linear.app"]),
+    ("Figma", "https://www.figma.com/", ["www.figma.com"]),
+    ("Atlassian", "https://home.atlassian.com/", ["home.atlassian.com", ".atlassian.net"]),
+    ("ElevenLabs", "https://elevenlabs.io/app", ["elevenlabs.io"]),
+    ("Hugging Face", "https://huggingface.co/", ["huggingface.co"]),
+    ("Meta Business", "https://business.facebook.com/", ["business.facebook.com"]),
+    ("Namecheap", "https://ap.www.namecheap.com/", ["ap.www.namecheap.com"]),
+    ("GoDaddy", "https://account.godaddy.com/", ["account.godaddy.com", "dcc.godaddy.com"]),
+    ("Twilio", "https://console.twilio.com/", ["console.twilio.com"]),
+    ("Resend", "https://resend.com/", ["resend.com"]),
+]
+
+TAG_LIMIT, MAX_TAGS = 24, 12
+FIELD_LIMITS = {"service": 60, "label": 80, "project": 60, "env": 24,
+                "profile": 64, "url": 2000, "login": 120, "notes": 500}
+
+
+IMPORT_BYTES = 2_000_000   # largest export file accepted
+IMPORT_ACCOUNTS = 5000
+
+
+class UserError(Exception):
+    """A problem the person can fix; the message is shown to them."""
+
+
+# ── Chrome ────────────────────────────────────────────────────────────────
+
+def detect_chrome():
+    """Return (argv prefix, user data dir, label) or None."""
+    override = os.environ.get("ACCOUNTS_DASH_CHROME")
+    override_dir = os.environ.get("ACCOUNTS_DASH_CHROME_DIR")
+    if override and override_dir:
+        return shlex.split(override), Path(override_dir), "custom"
+    flatpak = shutil.which("flatpak")
+    fp_dir = HOME / ".var/app/com.google.Chrome/config/google-chrome"
+    if flatpak and fp_dir.is_dir():
+        return ([flatpak, "run", "--command=/app/bin/chrome", "com.google.Chrome"],
+                fp_dir, "Google Chrome (Flatpak)")
+    for exe, rel, label in [
+        ("google-chrome-stable", ".config/google-chrome", "Google Chrome"),
+        ("google-chrome", ".config/google-chrome", "Google Chrome"),
+        ("chromium-browser", ".config/chromium", "Chromium"),
+        ("chromium", ".config/chromium", "Chromium"),
+    ]:
+        path = shutil.which(exe)
+        if path and (HOME / rel).is_dir():
+            return [path], HOME / rel, label
+    return None
+
+
+CHROME = detect_chrome()
+
+
+def read_profiles():
+    """Chrome's own list of profiles and the Google identity signed in to each."""
+    if not CHROME:
+        return []
+    try:
+        local_state = json.loads((CHROME[1] / "Local State").read_text())
+    except (OSError, ValueError):
+        return []
+    prof = local_state.get("profile", {})
+    cache = prof.get("info_cache", {})
+    order = [d for d in prof.get("profiles_order", []) if d in cache]
+    order += [d for d in cache if d not in order]
+    out = []
+    for d in order:
+        info = cache[d]
+        domain = info.get("hosted_domain") or ""
+        out.append({
+            "dir": d,
+            "name": info.get("name") or d,
+            "email": info.get("user_name") or "",
+            "domain": "" if domain == "NO_HOSTED_DOMAIN" else domain,
+            "managed": bool(info.get("is_managed")),
+        })
+    return out
+
+
+def launch(profile_dir, url=None, new_window=False, app=False):
+    if not CHROME:
+        raise UserError("Chrome was not found on this machine.")
+    argv = list(CHROME[0]) + [f"--profile-directory={profile_dir}"]
+    if new_window:
+        argv.append("--new-window")
+    if url:
+        argv.append(f"--app={url}" if app else url)
+    if DRY_RUN:
+        print("DRY RUN:", shlex.join(argv), flush=True)
+        return
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True,
+                            umask=USER_UMASK)  # Chrome keeps the normal umask
+    threading.Thread(target=proc.wait, daemon=True).start()
+
+
+# ── Registry ──────────────────────────────────────────────────────────────
+
+@contextlib.contextmanager
+def registry(write=False):
+    """Load the registry under a file lock; save it on exit when write=True."""
+    DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(DATA_FILE.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        try:
+            data = json.loads(DATA_FILE.read_text())
+        except FileNotFoundError:
+            data = {"version": 2, "accounts": []}
+        except ValueError as exc:
+            raise UserError(f"{DATA_FILE} is not valid JSON: {exc}")
+        # Registries written before groups, tags and custom services existed.
+        data.setdefault("groups", [])
+        data.setdefault("services", [])
+        for acc in data["accounts"]:
+            acc.setdefault("groups", [])
+            acc.setdefault("tags", [])
+        # Short names for identities, by Chrome profile folder.
+        if not isinstance(data.get("identities"), dict):
+            data["identities"] = {}
+        # Until version 2 groups were shown in alphabetical order; since then the
+        # order of the list is the order of the lanes, so start from what was shown.
+        if data.get("version", 1) < 2:
+            data["groups"].sort(key=lambda g: g["name"].casefold())
+            data["version"] = 2
+        yield data
+        if write:
+            tmp = DATA_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            os.replace(tmp, DATA_FILE)
+
+
+def clean_account(raw, profiles, group_ids=()):
+    if not isinstance(raw, dict):
+        raise UserError("Expected an account object.")
+    acc = {}
+    for field, limit in FIELD_LIMITS.items():
+        value = raw.get(field, "")
+        if not isinstance(value, str):
+            raise UserError(f"{field} must be text.")
+        value = value.strip()
+        if len(value) > limit:
+            raise UserError(f"{field} is longer than {limit} characters.")
+        acc[field] = value
+    acc["env"] = acc["env"].lower()
+    if not acc["service"]:
+        raise UserError("Service is required.")
+    if acc["profile"] not in {p["dir"] for p in profiles}:
+        raise UserError("Pick one of the Chrome profiles as the identity.")
+    parsed = urllib.parse.urlsplit(acc["url"])
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise UserError("URL must start with http:// or https://.")
+    if "groups" in raw:
+        acc["groups"] = [g for g in dict.fromkeys(id_list(raw["groups"], "groups")) if g in group_ids]
+    if "tags" in raw:
+        acc["tags"] = clean_tags(raw["tags"])
+    return acc
+
+
+def clean_tag(value):
+    """Tags are lower case, so “Billing” and “billing” are the same tag."""
+    if not isinstance(value, str):
+        raise UserError("A tag must be text.")
+    tag = " ".join(value.lower().split())
+    if "," in tag:
+        raise UserError("A tag cannot contain a comma.")
+    if len(tag) > TAG_LIMIT:
+        raise UserError(f"The tag “{tag}” is longer than {TAG_LIMIT} characters.")
+    return tag
+
+
+def clean_tags(value):
+    if not isinstance(value, list):
+        raise UserError("tags must be a list.")
+    tags = [t for t in dict.fromkeys(clean_tag(v) for v in value) if t]
+    if len(tags) > MAX_TAGS:
+        raise UserError(f"An account can have at most {MAX_TAGS} tags.")
+    return tags
+
+
+def all_services(data):
+    """Built-in services, then the ones added in the dashboard: (name, url, hosts)."""
+    own = [(s["name"], s["url"], [urllib.parse.urlsplit(s["url"]).hostname or ""])
+           for s in data["services"]]
+    return SERVICES + own
+
+
+def clean_service(raw, data, skip_id=None):
+    name, url = raw.get("name"), raw.get("url")
+    if not isinstance(name, str) or not name.strip():
+        raise UserError("Give the service a name.")
+    if not isinstance(url, str):
+        raise UserError("URL must be text.")
+    name, url = name.strip(), url.strip()
+    if len(name) > FIELD_LIMITS["service"]:
+        raise UserError(f"The service name is longer than {FIELD_LIMITS['service']} characters.")
+    if len(url) > FIELD_LIMITS["url"]:
+        raise UserError(f"The URL is longer than {FIELD_LIMITS['url']} characters.")
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise UserError("URL must start with http:// or https://.")
+    if any(n.lower() == name.lower() for n, _url, _hosts in SERVICES):
+        raise UserError(f"“{name}” is already a built-in service.")
+    if any(s["name"].lower() == name.lower() and s["id"] != skip_id for s in data["services"]):
+        raise UserError(f"There is already a service called “{name}”.")
+    return name, url
+
+
+def id_list(value, field):
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise UserError(f"{field} must be a list of ids.")
+    return value
+
+
+def clean_group_name(raw, groups, skip_id=None):
+    name = raw.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise UserError("Give the group a name.")
+    name = name.strip()
+    if len(name) > FIELD_LIMITS["project"]:
+        raise UserError(f"The group name is longer than {FIELD_LIMITS['project']} characters.")
+    if any(g["name"].lower() == name.lower() and g["id"] != skip_id for g in groups):
+        raise UserError(f"There is already a group called “{name}”.")
+    return name
+
+
+NICK_LIMIT = 40
+
+
+def clean_nick(value):
+    """A short name for an identity; empty means none."""
+    if not isinstance(value, str):
+        raise UserError("The short name must be text.")
+    value = " ".join(value.split())
+    if len(value) > NICK_LIMIT:
+        raise UserError(f"The short name is longer than {NICK_LIMIT} characters.")
+    return value
+
+
+def set_members(data, group_id, account_ids):
+    """Make the group contain exactly these accounts."""
+    wanted = set(id_list(account_ids, "accounts"))
+    for acc in data["accounts"]:
+        if acc["id"] in wanted and group_id not in acc["groups"]:
+            acc["groups"].append(group_id)
+        elif acc["id"] not in wanted and group_id in acc["groups"]:
+            acc["groups"].remove(group_id)
+
+
+def account_title(acc):
+    return acc["service"] + (f" · {acc['label']}" if acc.get("label") else "")
+
+
+def open_account(account_id, new_window=False, port=None):
+    """Open an account in its profile. With the port of the running server, it is
+    opened through go_address so that a tab already on the site can be reused."""
+    profiles = {p["dir"]: p for p in read_profiles()}
+    with registry(write=True) as data:
+        acc = next((a for a in data["accounts"] if a["id"] == account_id), None)
+        if not acc:
+            raise UserError("That account is no longer in the registry.")
+        if acc["profile"] not in profiles:
+            raise UserError(f"Chrome profile “{acc['profile']}” no longer exists. "
+                            "Edit the account and pick another identity.")
+        address = acc["url"]
+        if port and not new_window and url_host(address):
+            address = go_address(acc, data["accounts"], port)
+        launch(acc["profile"], address, new_window=new_window)
+        acc["last_opened"] = int(time.time())
+        acc["open_count"] = acc.get("open_count", 0) + 1
+        return dict(acc)
+
+
+# ── Export and import ─────────────────────────────────────────────────────
+
+def export_data():
+    """The whole registry, with each account's identity email so that another
+    machine can match it to its own Chrome profile."""
+    emails = {p["dir"]: p["email"] for p in read_profiles()}
+    with registry() as data:
+        return {
+            "app": "accounts-dash", "format": 1, "exported": int(time.time()),
+            "accounts": [dict(a, identity=emails.get(a["profile"], "")) for a in data["accounts"]],
+            "groups": data["groups"],
+            "services": data["services"],
+            # Short names, with the email so that another machine can match the profile.
+            "identities": [{"profile": d, "identity": emails[d], "name": name}
+                           for d, name in data["identities"].items() if d in emails and name],
+        }
+
+
+def _count(value, default=0):
+    return value if type(value) is int and value >= 0 else default
+
+
+def import_data(incoming, replace=False, dry_run=False):
+    """Add an export to the registry, or replace the registry with it.
+
+    Accounts are matched to local Chrome profiles by identity email. Anything
+    that cannot be imported is skipped and listed in the report. With
+    dry_run=True nothing is written and the report says what would happen.
+    """
+    if not isinstance(incoming, dict) or not isinstance(incoming.get("accounts"), list):
+        raise UserError("This is not an accounts-dash export: it has no list of accounts.")
+    in_accounts = incoming["accounts"]
+    in_groups, in_services = incoming.get("groups", []), incoming.get("services", [])
+    if not isinstance(in_groups, list) or not isinstance(in_services, list):
+        raise UserError("This is not an accounts-dash export: groups and services must be lists.")
+    if len(in_accounts) > IMPORT_ACCOUNTS:
+        raise UserError(f"The file has more than {IMPORT_ACCOUNTS} accounts.")
+    in_identities = incoming.get("identities", [])
+    if not isinstance(in_identities, list):
+        in_identities = []
+
+    profiles = read_profiles()
+    email_of = {p["dir"]: p["email"].lower() for p in profiles}
+    dir_of = {}
+    for prof in profiles:
+        if prof["email"]:
+            dir_of.setdefault(prof["email"].lower(), prof["dir"])
+
+    report = {"replace": bool(replace), "applied": not dry_run,
+              "accounts": {"added": 0, "duplicates": 0, "skipped": []},
+              "groups": {"added": 0, "existing": 0},
+              "services": {"added": 0, "existing": 0},
+              "identities": {"added": 0, "existing": 0}}
+    now = int(time.time())
+
+    def local_profile(email, profile):
+        """The Chrome profile here for an identity in the file, or None."""
+        if isinstance(email, str) and email.strip():
+            email = email.strip().lower()
+            # Same profile folder with the same identity wins; otherwise go by email.
+            return profile if email_of.get(profile) == email else dir_of.get(email)
+        return profile if profile in email_of else None
+
+    with registry(write=not dry_run) as data:
+        if not dry_run and DATA_FILE.is_file():
+            backup = DATA_FILE.with_name(DATA_FILE.stem + ".before-import.json")
+            shutil.copyfile(DATA_FILE, backup)
+            report["backup"] = str(backup)
+        if replace:
+            report["removed"] = {k: len(data[k]) for k in ("accounts", "groups", "services")}
+            data["accounts"], data["groups"], data["services"] = [], [], []
+
+        for raw in in_identities[:IMPORT_ACCOUNTS]:
+            if not isinstance(raw, dict):
+                continue
+            target = local_profile(raw.get("identity"), raw.get("profile"))
+            try:
+                name = clean_nick(raw.get("name"))
+            except UserError:
+                continue
+            if not target or not name:
+                continue
+            # A short name set here is kept, unless the file replaces what is here.
+            if data["identities"].get(target) and (not replace or data["identities"][target] == name):
+                report["identities"]["existing"] += 1
+            else:
+                data["identities"][target] = name
+                report["identities"]["added"] += 1
+
+        for raw in in_services:
+            try:
+                name, url = clean_service(raw if isinstance(raw, dict) else {}, data)
+            except UserError:  # already here, built in, or not usable
+                report["services"]["existing"] += 1
+                continue
+            data["services"].append({"id": secrets.token_hex(4), "name": name, "url": url})
+            report["services"]["added"] += 1
+
+        group_map = {}  # id in the file -> id here
+        for raw in in_groups:
+            if not isinstance(raw, dict) or not isinstance(raw.get("id"), str):
+                continue
+            name = raw.get("name")
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > FIELD_LIMITS["project"]:
+                continue
+            name = name.strip()
+            group = next((g for g in data["groups"] if g["name"].lower() == name.lower()), None)
+            if group:
+                report["groups"]["existing"] += 1
+            else:
+                group = {"id": secrets.token_hex(4), "name": name}
+                data["groups"].append(group)
+                report["groups"]["added"] += 1
+            group_map[raw["id"]] = group["id"]
+
+        def key_of(acc):
+            return acc["service"].lower(), acc["label"].lower(), acc["profile"], acc["url"]
+
+        have = {key_of(a) for a in data["accounts"]}
+        group_ids = {g["id"] for g in data["groups"]}
+        skipped = report["accounts"]["skipped"]
+        for raw in in_accounts:
+            if not isinstance(raw, dict):
+                skipped.append({"title": "?", "reason": "Not an account."})
+                continue
+            title = " · ".join(str(raw.get(k)) for k in ("service", "label") if raw.get(k))[:120] or "?"
+            email, profile = raw.get("identity"), raw.get("profile")
+            target = local_profile(email, profile)
+            if not target:
+                if isinstance(email, str) and email.strip():
+                    reason = f"No Chrome profile here is signed in as {email.strip().lower()}."
+                else:
+                    reason = "Its Chrome profile does not exist here."
+                skipped.append({"title": title, "reason": reason})
+                continue
+            groups = raw.get("groups") if isinstance(raw.get("groups"), list) else []
+            try:
+                acc = clean_account({
+                    **{field: raw.get(field, "") for field in FIELD_LIMITS},
+                    "profile": target,
+                    "groups": [group_map[g] for g in groups if isinstance(g, str) and g in group_map],
+                    "tags": raw.get("tags", []),
+                }, profiles, group_ids)
+            except UserError as exc:
+                skipped.append({"title": title, "reason": str(exc)})
+                continue
+            if key_of(acc) in have:
+                report["accounts"]["duplicates"] += 1
+                continue
+            have.add(key_of(acc))
+            acc.update(id=secrets.token_hex(4), created=_count(raw.get("created"), now),
+                       last_opened=_count(raw.get("last_opened")), open_count=_count(raw.get("open_count")))
+            data["accounts"].append(acc)
+            report["accounts"]["added"] += 1
+    return report
+
+
+def report_lines(report):
+    acc, grp, svc = report["accounts"], report["groups"], report["services"]
+    lines = []
+    if report.get("removed"):
+        gone = report["removed"]
+        lines.append(f"Removed first: {gone['accounts']} accounts, {gone['groups']} groups, "
+                     f"{gone['services']} services.")
+    lines.append(f"Accounts: {acc['added']} added, {acc['duplicates']} already here, "
+                 f"{len(acc['skipped'])} skipped.")
+    lines.extend(f"  skipped {item['title']}: {item['reason']}" for item in acc["skipped"])
+    lines.append(f"Groups: {grp['added']} added, {grp['existing']} already here.")
+    lines.append(f"Services: {svc['added']} added, {svc['existing']} already here.")
+    names = report.get("identities") or {}
+    if names.get("added") or names.get("existing"):
+        lines.append(f"Identity short names: {names['added']} added, {names['existing']} already set here.")
+    if report.get("backup"):
+        lines.append(f"The registry as it was before is in {report['backup']}")
+    return lines
+
+
+# ── History suggestions ───────────────────────────────────────────────────
+
+def _host_index(services):
+    exact, suffix = {}, []
+    for name, _url, hosts in services:
+        for host in hosts:
+            if host.startswith("."):
+                suffix.append((host, name))
+            elif host:
+                exact.setdefault(host, name)  # a built-in keeps its host
+    return exact, suffix
+
+
+def discover():
+    """Suggest (identity, service) pairs from each profile's Chrome history.
+
+    Reads a temporary copy of each History file and keeps only visit counts
+    for the hosts of known services. Nothing is stored and nothing leaves the machine.
+    """
+    if not CHROME:
+        raise UserError("Chrome was not found on this machine.")
+    with registry() as data:
+        services = all_services(data)
+        have = {(a["profile"], a["service"].lower()) for a in data["accounts"]}
+    exact, suffix = _host_index(services)
+    urls = {name: url for name, url, _ in services}
+    suggestions, skipped = [], []
+    for prof in read_profiles():
+        src = CHROME[1] / prof["dir"] / "History"
+        if not src.is_file():
+            continue
+        found = {}
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp) / "History"
+                shutil.copyfile(src, copy)
+                uri = "file:" + urllib.parse.quote(str(copy)) + "?mode=ro&immutable=1"
+                con = sqlite3.connect(uri, uri=True)
+                try:
+                    rows = con.execute(
+                        "SELECT url, visit_count, last_visit_time FROM urls "
+                        "WHERE url LIKE 'https://%'")
+                    for url, visits, last in rows:
+                        host = url[8:].split("/", 1)[0].split(":", 1)[0].lower()
+                        name = exact.get(host)
+                        if name is None:
+                            name = next((n for s, n in suffix if host.endswith(s)), None)
+                        if name is None:
+                            continue
+                        entry = found.setdefault(name, [0, 0])
+                        entry[0] += visits or 0
+                        entry[1] = max(entry[1], last or 0)
+                finally:
+                    con.close()
+        except (OSError, sqlite3.Error) as exc:
+            skipped.append({"profile": prof["dir"], "error": str(exc)})
+            continue
+        for name, (visits, last) in found.items():
+            if visits < 3 or (prof["dir"], name.lower()) in have:
+                continue
+            # Chrome stores microseconds since 1601-01-01.
+            last_unix = int(last / 1_000_000 - 11_644_473_600) if last else 0
+            suggestions.append({"profile": prof["dir"], "service": name, "url": urls[name],
+                                "visits": visits, "last_visit": last_unix})
+    suggestions.sort(key=lambda s: -s["visits"])
+    return {"suggestions": suggestions, "skipped": skipped}
+
+
+# ── Site icons ────────────────────────────────────────────────────────────
+#
+# Services without a bundled icon are shown with the icon Chrome itself saved
+# when the site was visited. It is copied out of the profiles' Favicons files
+# into a private cache; nothing is fetched from the network.
+
+HOST_RE = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
+ICON_BYTES = 200_000    # largest icon kept
+ICON_RETRY = 900        # seconds before looking again for an icon that was not found
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_icon_lock = threading.Lock()
+_icon_missed = {}       # host -> when it was last looked for and not found
+
+
+def url_host(url):
+    try:
+        host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    except ValueError:
+        return ""
+    return host if HOST_RE.fullmatch(host) else ""
+
+
+def icon_file(host):
+    return ICON_DIR / f"{host}.png"
+
+
+def _icon_targets(services, accounts):
+    """Hosts that may be asked for, each with the other hosts its icon may come from."""
+    targets = {}
+    for _name, url, hosts in services:
+        key = url_host(url)
+        if key:
+            targets.setdefault(key, set()).update(h for h in hosts if h and h != key)
+    for acc in accounts:
+        key = url_host(acc.get("url"))
+        if key:
+            targets.setdefault(key, set())
+    return targets
+
+
+def _scan_favicons(path, targets):
+    """Return {host: PNG bytes} for the wanted hosts found in one Favicons file."""
+    exact, alias, suffix = {}, {}, []
+    for key, others in targets.items():
+        exact[key] = key
+        for other in others:
+            if other.startswith("."):
+                suffix.append((other, key))
+            else:
+                alias.setdefault(other, key)
+    found = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "Favicons"
+        shutil.copyfile(path, copy)
+        uri = "file:" + urllib.parse.quote(str(copy)) + "?mode=ro&immutable=1"
+        con = sqlite3.connect(uri, uri=True)
+        try:
+            # (how direct the match is, pages using the icon) decides between candidates.
+            votes = {}
+            rows = con.execute("SELECT page_url, icon_id FROM icon_mapping WHERE page_url LIKE 'https://%'")
+            for page, icon_id in rows:
+                host = page[8:].split("/", 1)[0].split(":", 1)[0].lower()
+                key, direct = exact.get(host), 1
+                if key is None:
+                    key, direct = alias.get(host), 0
+                if key is None:
+                    key = next((k for s, k in suffix if host.endswith(s)), None)
+                if key is None:
+                    continue
+                per = votes.setdefault(key, {})
+                seen = per.get(icon_id, (0, 0))
+                per[icon_id] = (max(seen[0], direct), seen[1] + 1)
+            for key, per in votes.items():
+                for icon_id in sorted(per, key=per.get, reverse=True):
+                    sizes = con.execute(
+                        "SELECT width, image_data FROM favicon_bitmaps "
+                        "WHERE icon_id = ? AND image_data IS NOT NULL", (icon_id,)).fetchall()
+                    sizes = [(w or 0, d) for w, d in sizes
+                             if isinstance(d, bytes) and d.startswith(PNG_MAGIC) and len(d) <= ICON_BYTES]
+                    if sizes:
+                        # The smallest picture that is still sharp at the sizes shown.
+                        sharp = [x for x in sizes if x[0] >= 32]
+                        found[key] = min(sharp)[1] if sharp else max(sizes)[1]
+                        break
+        finally:
+            con.close()
+    return found
+
+
+def site_icons(services, accounts):
+    """Hosts that have a saved site icon, looking in Chrome for the ones not cached yet."""
+    targets = _icon_targets(services, accounts)
+    with _icon_lock:
+        have = {host for host in targets if icon_file(host).is_file()}
+        now = time.time()
+        want = {host: others for host, others in targets.items()
+                if host not in have and now - _icon_missed.get(host, 0) > ICON_RETRY}
+        if want and CHROME:
+            for prof in read_profiles():
+                src = CHROME[1] / prof["dir"] / "Favicons"
+                if not want or not src.is_file():
+                    continue
+                try:
+                    found = _scan_favicons(src, want)
+                    for host, png in found.items():
+                        ICON_DIR.mkdir(parents=True, exist_ok=True)
+                        tmp = icon_file(host).with_suffix(".tmp")
+                        tmp.write_bytes(png)
+                        os.replace(tmp, icon_file(host))
+                        have.add(host)
+                        del want[host]
+                except (OSError, sqlite3.Error):
+                    continue
+        for host in want:
+            _icon_missed[host] = now
+    return sorted(have)
+
+
+# ── Reusing an open tab ───────────────────────────────────────────────────
+# Chrome cannot be asked from outside which tabs are open. So the server opens an
+# account through a short-lived address of its own. Where the helper extension
+# (extension/) is installed, it marks that request; the server then leaves the new
+# tab empty and the helper switches to a tab already on the site, or loads the
+# account in the empty tab. Without the helper the address forwards to the account.
+
+GO_PATH = "/accounts-dash/go/"
+HELPER_HEADER = "X-Accounts-Dash-Helper"
+HELPER_FILE = STATE_DIR / "helper.json"
+TICKET_SECONDS = 30
+HELPER_SECONDS = 3          # how long the helper has to pick up a request it marked
+_tickets = {}
+_go_lock = threading.Lock()
+
+
+def go_address(acc, accounts, port):
+    host = url_host(acc["url"])
+    now = time.time()
+    token = secrets.token_urlsafe(16)
+    with _go_lock:
+        for old in [t for t, ticket in _tickets.items() if ticket["expires"] < now]:
+            del _tickets[old]
+        _tickets[token] = {
+            "id": acc["id"], "profile": acc["profile"], "url": acc["url"], "state": "new",
+            "expires": now + TICKET_SECONDS,
+            # Another account on the same site and identity: only a tab on this
+            # account's own address may be reused.
+            "strict": any(other["id"] != acc["id"] and other["profile"] == acc["profile"]
+                          and url_host(other["url"]) == host for other in accounts),
+        }
+    return f"{base_url(port)}{GO_PATH}{acc['id']}?t={token}"
+
+
+def find_ticket(account_id, token):
+    with _go_lock:
+        ticket = _tickets.get(token or "")
+        if ticket and ticket["id"] == account_id and ticket["expires"] >= time.time():
+            return ticket
+    return None
+
+
+def helper_profiles():
+    """{profile directory: whether its last opening went through the helper}."""
+    try:
+        seen = json.loads(HELPER_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in seen.items() if isinstance(v, bool)} if isinstance(seen, dict) else {}
+
+
+def note_helper(profile, present):
+    with _go_lock:
+        seen = helper_profiles()
+        if seen.get(profile) is present:
+            return
+        seen[profile] = present
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = HELPER_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(seen))
+        os.replace(tmp, HELPER_FILE)
+
+
+def helper_fallback(ticket):
+    with _go_lock:
+        if ticket["state"] != "waiting":
+            return
+        ticket["state"] = "fallback"
+    sys.stderr.write("%s helper did not answer; opened a new tab\n" % time.strftime("%H:%M:%S"))
+    launch(ticket["profile"], ticket["url"])
+
+
+# ── HTTP ──────────────────────────────────────────────────────────────────
+
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+}
+CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "accounts-dash"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        if self.command != "GET":
+            sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
+
+    def _send(self, status, body, ctype="application/json", headers=(), cache="no-store"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", CSP)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _allowed(self, write):
+        # Host check stops DNS rebinding; the custom header and Origin check
+        # stop other websites from driving the launcher.
+        port = self.server.server_address[1]
+        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return False
+        if write:
+            if self.headers.get("X-Accounts-Dash") != "1":
+                return False
+            origin = self.headers.get("Origin")
+            if origin and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+                return False
+        return True
+
+    def _body(self, limit=65536):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > limit:
+            self.close_connection = True  # the unread body must not be parsed as a request
+            raise UserError("Request is too large.")
+        if not length:
+            return {}
+        try:
+            body = json.loads(self.rfile.read(length))
+        except ValueError:
+            raise UserError("Request body is not valid JSON.")
+        if not isinstance(body, dict):
+            raise UserError("Request body must be a JSON object.")
+        return body
+
+    def _route(self, method):
+        split = urllib.parse.urlsplit(self.path)
+        path = split.path
+        query = dict(urllib.parse.parse_qsl(split.query))
+        if not self._allowed(write=method != "GET"):
+            self.close_connection = True
+            return self._send(403, {"error": "Forbidden."})
+        try:
+            if method == "GET" and path in STATIC:
+                name, ctype = STATIC[path]
+                return self._send(200, (WEB / name).read_bytes(), ctype)
+            if method == "GET" and path == "/api/ping":
+                return self._send(200, {"app": "accounts-dash"})
+            if method == "GET" and path.startswith(GO_PATH):
+                ticket = find_ticket(path[len(GO_PATH):], query.get("t"))
+                if not ticket:
+                    return self._send(404, b"<!doctype html><meta charset=utf-8><title>Accounts</title>"
+                                      b"<p>This link has expired. Open the account from the dashboard again.",
+                                      "text/html; charset=utf-8")
+                helper = self.headers.get(HELPER_HEADER) == "1"
+                note_helper(ticket["profile"], helper)
+                if not helper:
+                    return self._send(302, b"", "text/plain", [("Location", ticket["url"])])
+                with _go_lock:
+                    wait = ticket["state"] == "new"
+                    if wait:
+                        ticket["state"] = "waiting"
+                if wait:
+                    timer = threading.Timer(HELPER_SECONDS, helper_fallback, [ticket])
+                    timer.daemon = True
+                    timer.start()
+                return self._send(204, b"")     # the tab stays empty for the helper
+            if method == "GET" and path.startswith("/api/go/"):
+                ticket = find_ticket(path[len("/api/go/"):], query.get("t"))
+                if not ticket or self.headers.get(HELPER_HEADER) != "1":
+                    return self._send(404, {"error": "Not found."})
+                with _go_lock:
+                    if ticket["state"] == "fallback":
+                        return self._send(409, {"error": "Already opened in a new tab."})
+                    ticket["state"] = "claimed"
+                return self._send(200, {"app": "accounts-dash", "url": ticket["url"],
+                                        "strict": ticket["strict"]})
+            if method == "GET" and path == "/api/state":
+                with registry() as data:
+                    accounts, groups, own = data["accounts"], data["groups"], data["services"]
+                    services = all_services(data)
+                    nicks = data["identities"]
+                helper = helper_profiles()
+                return self._send(200, {
+                    # helper: True or False once an account was opened in the profile, else None.
+                    # nick: the short name given to the identity here, or "".
+                    "profiles": [dict(p, helper=helper.get(p["dir"]), nick=nicks.get(p["dir"], ""))
+                                 for p in read_profiles()],
+                    "accounts": accounts,
+                    "groups": groups,
+                    # Services with an id were added in the dashboard and can be edited.
+                    "services": [{"name": n, "url": u} for n, u, _ in SERVICES] + own,
+                    # Hosts whose site icon can be fetched from /api/icon/<host>.
+                    "site_icons": site_icons(services, accounts),
+                    "chrome": CHROME[2] if CHROME else None,
+                    "data_file": str(DATA_FILE),
+                })
+            if method == "GET" and path.startswith("/api/icon/"):
+                host = path[len("/api/icon/"):]
+                if not HOST_RE.fullmatch(host) or not icon_file(host).is_file():
+                    return self._send(404, {"error": "No icon for this site."})
+                return self._send(200, icon_file(host).read_bytes(), "image/png",
+                                  cache="private, max-age=86400")
+            if method == "GET" and path == "/api/export":
+                name = time.strftime("accounts-dash-%Y-%m-%d.json")
+                text = json.dumps(export_data(), indent=2, ensure_ascii=False) + "\n"
+                return self._send(200, text.encode(), "application/json; charset=utf-8",
+                                  [("Content-Disposition", f'attachment; filename="{name}"')])
+            if method == "POST" and path == "/api/import":
+                body = self._body(limit=IMPORT_BYTES)
+                return self._send(200, {"report": import_data(
+                    body.get("data"), replace=body.get("replace") is True,
+                    dry_run=body.get("dry_run") is True)})
+            if method == "POST" and path == "/api/accounts":
+                body = self._body()
+                items = body.get("accounts") if isinstance(body.get("accounts"), list) else [body]
+                profiles = read_profiles()
+                with registry(write=True) as data:
+                    group_ids = {g["id"] for g in data["groups"]}
+                    cleaned = [clean_account(item, profiles, group_ids) for item in items]
+                    for acc in cleaned:
+                        acc.setdefault("groups", [])
+                        acc.setdefault("tags", [])
+                        acc.update(id=secrets.token_hex(4), created=int(time.time()),
+                                   last_opened=0, open_count=0)
+                        data["accounts"].append(acc)
+                return self._send(201, {"accounts": cleaned})
+            if method == "POST" and path == "/api/groups":
+                body = self._body()
+                with registry(write=True) as data:
+                    group = {"id": secrets.token_hex(4),
+                             "name": clean_group_name(body, data["groups"])}
+                    if "accounts" in body:
+                        set_members(data, group["id"], body["accounts"])
+                    data["groups"].append(group)
+                return self._send(201, {"group": group})
+            if method == "POST" and path == "/api/groups/order":
+                wanted = id_list(self._body().get("ids"), "ids")
+                with registry(write=True) as data:
+                    # Groups that are not named keep their order, after the named ones.
+                    rank = {gid: i for i, gid in enumerate(dict.fromkeys(wanted))}
+                    data["groups"].sort(key=lambda g: rank.get(g["id"], len(rank)))
+                    return self._send(200, {"groups": data["groups"]})
+            if method == "POST" and path == "/api/identity":
+                body = self._body()
+                profile, name = body.get("profile"), clean_nick(body.get("name"))
+                if profile not in {p["dir"] for p in read_profiles()}:
+                    raise UserError("Unknown Chrome profile.")
+                with registry(write=True) as data:
+                    if name:
+                        data["identities"][profile] = name
+                    else:
+                        data["identities"].pop(profile, None)
+                return self._send(200, {"profile": profile, "name": name})
+            if method == "POST" and path == "/api/services":
+                body = self._body()
+                with registry(write=True) as data:
+                    name, url = clean_service(body, data)
+                    service = {"id": secrets.token_hex(4), "name": name, "url": url}
+                    data["services"].append(service)
+                return self._send(201, {"service": service})
+            if method == "POST" and path == "/api/tags/rename":
+                body = self._body()
+                old, new = clean_tag(body.get("from")), clean_tag(body.get("to"))
+                if not new:
+                    raise UserError("Give the tag a name.")
+                with registry(write=True) as data:
+                    changed = 0
+                    for acc in data["accounts"]:
+                        if old in acc["tags"]:
+                            acc["tags"] = list(dict.fromkeys(new if t == old else t for t in acc["tags"]))
+                            changed += 1
+                return self._send(200, {"tag": new, "accounts": changed})
+            if method == "POST" and path == "/api/tags/remove":
+                tag = clean_tag(self._body().get("name"))
+                with registry(write=True) as data:
+                    changed = 0
+                    for acc in data["accounts"]:
+                        if tag in acc["tags"]:
+                            acc["tags"].remove(tag)
+                            changed += 1
+                return self._send(200, {"ok": True, "accounts": changed})
+            if method == "POST" and path == "/api/discover":
+                return self._send(200, discover())
+            if method == "POST" and path == "/api/open-profile":
+                profile = self._body().get("profile")
+                if profile not in {p["dir"] for p in read_profiles()}:
+                    raise UserError("Unknown Chrome profile.")
+                launch(profile)
+                return self._send(200, {"ok": True})
+            parts = path.strip("/").split("/")
+            if len(parts) == 3 and parts[:2] == ["api", "open"] and method == "POST":
+                acc = open_account(parts[2], new_window=bool(self._body().get("new_window")),
+                                   port=self.server.server_address[1])
+                return self._send(200, {"account": acc})
+            if len(parts) == 4 and parts[:2] == ["api", "accounts"] and parts[3] == "groups" and method == "POST":
+                # Put one account into groups or take it out of them, leaving the rest as it is.
+                body = self._body()
+                add = id_list(body.get("add", []), "add")
+                remove = id_list(body.get("remove", []), "remove")
+                with registry(write=True) as data:
+                    acc = next((a for a in data["accounts"] if a["id"] == parts[2]), None)
+                    if acc is None:
+                        return self._send(404, {"error": "That account is no longer in the registry."})
+                    known = {g["id"] for g in data["groups"]}
+                    if not set(add) <= known:
+                        return self._send(404, {"error": "That group no longer exists."})
+                    keep = [g for g in acc["groups"] if g in known and g not in remove]
+                    acc["groups"] = keep + [g for g in dict.fromkeys(add) if g not in keep]
+                    return self._send(200, {"account": acc})
+            if len(parts) == 3 and parts[:2] == ["api", "accounts"] and method in ("PUT", "DELETE"):
+                body = self._body() if method == "PUT" else None
+                with registry(write=True) as data:
+                    idx = next((i for i, a in enumerate(data["accounts"]) if a["id"] == parts[2]), None)
+                    if idx is None:
+                        return self._send(404, {"error": "That account is no longer in the registry."})
+                    if method == "DELETE":
+                        del data["accounts"][idx]
+                        return self._send(200, {"ok": True})
+                    data["accounts"][idx].update(clean_account(
+                        body, read_profiles(), {g["id"] for g in data["groups"]}))
+                    return self._send(200, {"account": data["accounts"][idx]})
+            if len(parts) == 3 and parts[:2] == ["api", "groups"] and method in ("PUT", "DELETE"):
+                body = self._body() if method == "PUT" else None
+                with registry(write=True) as data:
+                    group = next((g for g in data["groups"] if g["id"] == parts[2]), None)
+                    if group is None:
+                        return self._send(404, {"error": "That group no longer exists."})
+                    if method == "DELETE":
+                        set_members(data, group["id"], [])
+                        data["groups"].remove(group)
+                        return self._send(200, {"ok": True})
+                    if "name" in body:
+                        group["name"] = clean_group_name(body, data["groups"], skip_id=group["id"])
+                    if "accounts" in body:
+                        set_members(data, group["id"], body["accounts"])
+                    return self._send(200, {"group": group})
+            if len(parts) == 3 and parts[:2] == ["api", "services"] and method in ("PUT", "DELETE"):
+                body = self._body() if method == "PUT" else None
+                with registry(write=True) as data:
+                    service = next((s for s in data["services"] if s["id"] == parts[2]), None)
+                    if service is None:
+                        return self._send(404, {"error": "That service no longer exists."})
+                    if method == "DELETE":  # accounts keep the service name they have
+                        data["services"].remove(service)
+                        return self._send(200, {"ok": True})
+                    name, url = clean_service(body, data, skip_id=service["id"])
+                    # Accounts follow the rename, and the new URL if they still had the old one.
+                    for acc in data["accounts"]:
+                        if acc["service"].lower() == service["name"].lower():
+                            acc["service"] = name
+                            if acc["url"] == service["url"]:
+                                acc["url"] = url
+                    service.update(name=name, url=url)
+                    return self._send(200, {"service": service})
+            return self._send(404, {"error": "Not found."})
+        except UserError as exc:
+            return self._send(400, {"error": str(exc)})
+        except Exception as exc:  # keep the server up; report what broke
+            sys.stderr.write(f"error handling {method} {path}: {exc!r}\n")
+            return self._send(500, {"error": f"Internal error: {exc}"})
+
+    def do_GET(self):
+        self._route("GET")
+
+    def do_POST(self):
+        self._route("POST")
+
+    def do_PUT(self):
+        self._route("PUT")
+
+    def do_DELETE(self):
+        self._route("DELETE")
+
+
+# ── CLI ───────────────────────────────────────────────────────────────────
+
+def base_url(port):
+    return f"http://127.0.0.1:{port}"
+
+
+def server_running(port):
+    try:
+        with urllib.request.urlopen(base_url(port) + "/api/ping", timeout=1) as resp:
+            return json.load(resp).get("app") == "accounts-dash"
+    except (OSError, ValueError):
+        return False
+
+
+def cmd_serve(args):
+    try:
+        httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    except OSError as exc:
+        sys.exit(f"Cannot listen on 127.0.0.1:{args.port}: {exc.strerror}. Try --port.")
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    pidfile = STATE_DIR / f"server-{args.port}.pid"
+    pidfile.write_text(str(os.getpid()))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    print(f"accounts-dash on {base_url(args.port)}  (registry: {DATA_FILE})", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        pidfile.unlink(missing_ok=True)
+
+
+def cmd_ui(args):
+    if not CHROME:
+        sys.exit("Chrome was not found on this machine.")
+    if not server_running(args.port):
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        log = open(STATE_DIR / "server.log", "a")
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", "--port", str(args.port)],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for _ in range(50):
+            if server_running(args.port):
+                break
+            time.sleep(0.1)
+        else:
+            sys.exit(f"The server did not start. See {STATE_DIR / 'server.log'}.")
+    profiles = read_profiles()
+    if not profiles:
+        sys.exit("Chrome has no profiles yet.")
+    launch(profiles[0]["dir"], base_url(args.port) + "/", app=True)
+    print(f"Dashboard: {base_url(args.port)}/")
+
+
+def cmd_stop(args):
+    pidfile = STATE_DIR / f"server-{args.port}.pid"
+    try:
+        pid = int(pidfile.read_text())
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return print("The server is not running.")
+    if b"accounts-dash" not in cmdline:
+        pidfile.unlink(missing_ok=True)
+        return print("The server is not running.")
+    os.kill(pid, signal.SIGTERM)
+    print("Server stopped.")
+
+
+def find_accounts(query):
+    profiles = {p["dir"]: p for p in read_profiles()}
+    with registry() as data:
+        accounts = data["accounts"]
+        group_names = {g["id"]: g["name"] for g in data["groups"]}
+        nicks = data["identities"]
+    tokens = [t.lower() for t in query]
+    hits = []
+    for acc in accounts:
+        prof = dict(profiles.get(acc["profile"], {}), nick=nicks.get(acc["profile"], ""))
+        hay = " ".join([acc["service"], acc["label"], acc["project"], acc["env"], acc["login"],
+                        prof.get("email", ""), prof.get("name", ""), prof["nick"],
+                        *(group_names.get(g, "") for g in acc["groups"]), *acc["tags"]]).lower()
+        if all(t in hay for t in tokens):
+            hits.append((acc, prof))
+    return hits
+
+
+def describe(acc, prof):
+    bits = [account_title(acc)]
+    if acc["env"]:
+        bits.append(f"[{acc['env']}]")
+    if acc["project"]:
+        bits.append(f"({acc['project']})")
+    bits.extend("#" + tag for tag in acc["tags"])
+    who = prof.get("email") or acc["profile"]
+    bits.append("→ " + (f"{prof['nick']} ({who})" if prof.get("nick") else who))
+    return " ".join(bits)
+
+
+def cmd_list(args):
+    hits = find_accounts(args.query)
+    if not hits:
+        print("No accounts match." if args.query else "The registry is empty. Run: accounts-dash ui")
+    for acc, prof in hits:
+        print(describe(acc, prof))
+
+
+def cmd_open(args):
+    hits = find_accounts(args.query)
+    if not hits:
+        sys.exit("No accounts match.")
+    if len(hits) > 1:
+        # Never guess between accounts: one of them may be production.
+        print("More than one account matches; add a word to narrow it down:", file=sys.stderr)
+        for acc, prof in hits:
+            print("  " + describe(acc, prof), file=sys.stderr)
+        sys.exit(1)
+    acc, prof = hits[0]
+    if args.new_window or not server_running(args.port):
+        open_account(acc["id"], new_window=args.new_window)
+    else:
+        # The running server opens it, so that an open tab can be reused.
+        request = urllib.request.Request(
+            f"{base_url(args.port)}/api/open/{acc['id']}", data=b"{}", method="POST",
+            headers={"X-Accounts-Dash": "1", "Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(request, timeout=10).close()
+        except urllib.error.HTTPError as exc:
+            try:
+                raise UserError(json.load(exc)["error"])
+            except (ValueError, KeyError, TypeError):
+                raise UserError(f"The server answered {exc.code}.")
+    print("Opened " + describe(acc, prof))
+
+
+def helper_folder():
+    """The helper extension, in a folder Chrome is able to read."""
+    source = ROOT / "extension"
+    if not CHROME or "flatpak" not in CHROME[2].lower():
+        return source
+    # The sandboxed Chrome cannot read this project's folder, so it gets a copy.
+    target = CHROME[1].parent / "accounts-dash-helper"
+    shutil.copytree(source, target, dirs_exist_ok=True)
+    return target
+
+
+def cmd_helper(args):
+    if not CHROME:
+        sys.exit("Chrome was not found on this machine.")
+    folder = helper_folder()
+    seen = helper_profiles()
+    print(f"""The tab helper is in:
+  {folder}
+
+Install it once in each Chrome profile that should reuse open tabs:
+  1. Open chrome://extensions in that profile.
+  2. Turn on "Developer mode" (top right).
+  3. Click "Load unpacked", press Ctrl+L, paste the folder above and choose it.
+
+Profiles:""")
+    for prof in read_profiles():
+        status = {True: "helper installed", False: "no helper (opens a new tab each time)",
+                  None: "not known yet (open an account in it once)"}[seen.get(prof["dir"])]
+        print(f"  {prof['email'] or prof['name']}: {status}")
+
+
+def cmd_export(args):
+    text = json.dumps(export_data(), indent=2, ensure_ascii=False) + "\n"
+    if not args.file or args.file == "-":
+        return sys.stdout.write(text)
+    try:
+        Path(args.file).write_text(text)  # private umask: readable by you only
+    except OSError as exc:
+        sys.exit(f"Cannot write {args.file}: {exc.strerror}.")
+    data = json.loads(text)
+    print(f"Exported {len(data['accounts'])} accounts, {len(data['groups'])} groups and "
+          f"{len(data['services'])} services to {args.file}")
+
+
+def cmd_import(args):
+    try:
+        raw = Path(args.file).read_bytes()
+    except OSError as exc:
+        sys.exit(f"Cannot read {args.file}: {exc.strerror}.")
+    if len(raw) > IMPORT_BYTES:
+        sys.exit(f"{args.file} is larger than {IMPORT_BYTES // 1_000_000} MB.")
+    try:
+        incoming = json.loads(raw)
+    except ValueError as exc:
+        sys.exit(f"{args.file} is not valid JSON: {exc}")
+    report = import_data(incoming, replace=args.replace, dry_run=args.dry_run)
+    if args.dry_run:
+        print("Nothing was changed. This is what the import would do:")
+    print("\n".join(report_lines(report)))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="accounts-dash", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("ui", help="start the server if needed and open the dashboard (default)")
+    sub.add_parser("serve", help="run the server in the foreground")
+    sub.add_parser("stop", help="stop the background server")
+    p_list = sub.add_parser("list", help="list accounts, optionally filtered by words")
+    p_list.add_argument("query", nargs="*")
+    p_open = sub.add_parser("open", help="open the one account matching all the words")
+    p_open.add_argument("query", nargs="+")
+    p_open.add_argument("-w", "--new-window", action="store_true")
+    sub.add_parser("helper", help="set up the Chrome extension that reuses open tabs")
+    p_export = sub.add_parser("export", help="write accounts, groups and services to a file (default: standard output)")
+    p_export.add_argument("file", nargs="?")
+    p_import = sub.add_parser("import", help="add the contents of an export file to the registry")
+    p_import.add_argument("file")
+    p_import.add_argument("--replace", action="store_true",
+                          help="remove what is in the registry first (a copy is kept)")
+    p_import.add_argument("--dry-run", action="store_true", help="only report what would happen")
+    for p in sub.choices.values():
+        p.add_argument("--port", type=int, default=argparse.SUPPRESS)
+    args = parser.parse_args()
+    handler = {"ui": cmd_ui, "serve": cmd_serve, "stop": cmd_stop,
+               "list": cmd_list, "open": cmd_open, "helper": cmd_helper, "export": cmd_export,
+               "import": cmd_import, None: cmd_ui}[args.command]
+    try:
+        harden()
+        handler(args)
+    except UserError as exc:
+        sys.exit(str(exc))
+
+
+if __name__ == "__main__":
+    main()
