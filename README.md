@@ -9,9 +9,10 @@ This is a proof of concept. It uses the Chrome profiles you already have: one pr
 ```sh
 ./accounts-dash          # start the server if needed and open the dashboard window
 ./accounts-dash stop     # stop the background server
+./accounts-dash serve    # run the server in this terminal instead of in the background
 ```
 
-The dashboard is at http://127.0.0.1:8377/. It needs Linux, Python 3.9 or later and Chrome, nothing else. There is nothing to install: `./accounts-dash` runs the code in `src/` from this folder.
+The dashboard is at http://127.0.0.1:8377/. `--port 9000`, before or after the command, uses another port; give `stop` the same one. It needs Linux, Python 3.9 or later and Chrome, nothing else. Chrome can be the usual install or the Flatpak, and Chromium works too. There is nothing to install: `./accounts-dash` runs the code in `src/` from this folder.
 
 ## Use it
 
@@ -20,8 +21,8 @@ The sidebar has five independent lists. Pick an entry to see its accounts. Click
 - **Projects** come from the project you set on each account. An account has one project and one environment. The list, and the project headings on the pages, appear once an account has a project.
 - **Groups** are sets you name yourself, such as a client or a daily routine. A group can hold accounts from several projects, and an account can be in several groups. "New group" creates one; "Edit group" renames it, changes its accounts or deletes it.
 - **Tags** are short labels you type on an account, separated by commas. They are stored in lower case and shown on the account's card. "Rename tag" on a tag's page renames it everywhere, merges it into another tag, or removes it.
-- **Identities** are your Chrome profiles. "Give it a short name" on an identity's page sets a name such as "Personal" that is shown on cards and in lists in place of the email. The email stays in the sidebar tooltip, on the identity's page and in the dialogs, and search finds either. The name is kept in the registry; the Chrome profile is not renamed.
-- **Services** lists the services that have accounts. "New service" adds one of your own with a start URL; it is then offered when you add an account and looked for by "Suggest from history". A service you only typed on an account can be saved with "Add to services". Renaming a service you added renames it on its accounts.
+- **Identities** are your Chrome profiles. "Give it a short name" on an identity's page sets a name such as "Personal" that is shown on cards and in lists in place of the email. The email stays in the sidebar tooltip, on the identity's page and in the dialogs, and search finds either. The name is kept in the registry; the Chrome profile is not renamed. "Open profile" opens Chrome in that profile without going to an account.
+- **Services** lists the services that have accounts, and the ones you added even when they have none. "New service" adds one of your own with a start URL; it is then offered when you add an account and looked for by "Suggest from history". A service you only typed on an account can be saved with "Add to services". Renaming a service you added renames it on its accounts.
 
 Each page shows the accounts in lanes, one lane per group, then a "No group" strip across the page for the rest. The lanes take as many columns as fit and read down each column, then across. An account that is in several groups appears in each of their lanes. When accounts have projects, every page except a project's shows one foldable section per project. A group's own page has no lanes: it lists that group's accounts side by side. A page where no account is in a group does the same.
 
@@ -38,9 +39,12 @@ The order of the lanes is yours:
 
 - Click a card to open that account in the right profile. Shift+click opens it in a new window.
 - **Open all** on a lane or on a group's page opens every account in it. It asks first when that is more than five tabs or when any of them is production.
-- Search finds accounts by service, name, project, group, tag, environment or identity. Press Enter to open the selected result.
+- Search finds accounts by service, name, project, group, tag, environment, identity, sign-in name or notes. Every word you type must be somewhere in the account. Press / or start typing to get to the search box, and Esc to clear it.
+- ↑ and ↓ move the selection through the search results, or through the cards of a page. Enter opens the selected account, and Shift+Enter opens it in a new window.
 - **Add account** registers one by hand. It starts with the project, group, tag, identity or service of the page you are on. Service, Project and Environment each open a list as you type: names that start with what you typed come first, ↑ and ↓ move, Enter picks, Esc closes the list. You can still type a name that is not in the list.
-- **Suggest from history** lists the known services each identity has visited, so you can register them in one go. It reads a temporary copy of each profile's history and keeps only visit counts for the built-in services and the ones you added.
+- **Suggest from history** lists the known services each identity has visited at least three times, so you can register them in one go. The ones visited ten times or more, and in the last 90 days, start ticked. It reads a temporary copy of each profile's history and keeps only visit counts for the built-in services and the ones you added.
+
+The page reads the registry again each time its window gets the focus, so a change made from a terminal is there when you come back to it.
 
 ### Icons
 
@@ -66,18 +70,22 @@ How it decides:
 
 - A tab counts as the account's when it is on the same site (host and port) as the account's URL.
 - If two accounts in the same profile are on the same site, only a tab under the account's own URL is reused, so give them team or organization URLs.
+- When several tabs match, a tab under the account's own URL comes first, then the one you used last. Incognito tabs are never used.
 - Shift+click still opens a new window, and a profile without the helper keeps opening new tabs.
 
-An identity's page shows "reuses open tabs" once an account was opened there through the helper, and `./accounts-dash helper` lists every profile. The helper only compares tab addresses inside Chrome; it sends none of them anywhere. It asks for the "tabs" permission to read those addresses and for access to `http://127.0.0.1` to talk to the dashboard. If the helper does not answer within 3 seconds, the dashboard opens a new tab as before.
+An identity's page shows "reuses open tabs" once an account was opened there through the helper, and `./accounts-dash helper` lists every profile. The helper only compares tab addresses inside Chrome; it sends none of them anywhere. It asks for four things: the "tabs" permission to read those addresses, "webNavigation" to see the dashboard open an account, "declarativeNetRequestWithHostAccess" to mark that one request so the dashboard knows the helper is there, and access to `http://127.0.0.1` to talk to the dashboard. If the helper does not answer within 3 seconds, the dashboard opens a new tab as before.
 
 From a terminal:
 
 ```sh
-./accounts-dash list atlas                 # matches project, group, tag, service, identity or its short name
+./accounts-dash list                       # every account
+./accounts-dash list atlas                 # the accounts that match "atlas"
 ./accounts-dash open digitalocean prod     # opens only if exactly one account matches
 ./accounts-dash open atlas claude -w       # in a new window
 ./accounts-dash helper                     # where the tab helper is, and which profiles have it
 ```
+
+`list` and `open` match the same things as the search box, except notes. `open` asks the server to open the account when the server is running, so an open tab is reused. When it is not running, Chrome gets a new tab.
 
 ## Export and import
 
@@ -90,6 +98,7 @@ From a terminal:
 - A short name is matched to the identity by email. An identity that already has a short name here keeps it, unless you replace.
 - "Replace it with the file" removes everything here first.
 - Before any import changes the registry, the registry as it was is copied to `accounts.before-import.json` next to it. Each import overwrites the previous copy.
+- A file larger than 2 MB, or with more than 5,000 accounts, is refused.
 
 The export file is plain, unencrypted JSON, readable by you only when written by the command-line tool. It holds the account map (services, identities, URLs, sign-in names, notes), not passwords or sessions.
 
@@ -121,7 +130,9 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 | `~/.cache/accounts-dash/icons/` | Site icons copied from Chrome, one picture per site |
 | `~/.config/accounts-dash/accounts.json` | The registry: accounts with their tags, groups in lane order, the services you added, short names of identities, and when each account was last opened |
 | `~/.config/accounts-dash/accounts.before-import.json` | The registry as it was before the last import |
+| `~/.config/accounts-dash/accounts.lock` | An empty file that keeps two commands from writing the registry at the same time |
 | `~/.local/state/accounts-dash/server.log` | Server log |
+| `~/.local/state/accounts-dash/server-8377.pid` | The process number of the background server, one file per port. `stop` reads it |
 
 The server listens on 127.0.0.1 only, rejects requests from other websites, and can only open accounts that are in the registry.
 
@@ -166,7 +177,7 @@ The server sends `web/js/*.js` and no other file from that folder. After adding 
 ### Tests
 
 ```sh
-python3 -m unittest            # all of them, about five seconds
+python3 -m unittest            # all of them, about six seconds
 python3 -m unittest tests.test_server -v
 ```
 
