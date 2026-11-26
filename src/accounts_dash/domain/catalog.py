@@ -11,6 +11,7 @@ BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Gmail", "https://mail.google.com/", ["mail.google.com"]),
     ("Outlook", "https://outlook.live.com/mail/",
      ["outlook.live.com", "outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"]),
+    ("Google Keep", "https://keep.google.com/", ["keep.google.com"]),
     ("Google Cloud", "https://console.cloud.google.com/", ["console.cloud.google.com"]),
     ("Google Admin", "https://admin.google.com/", ["admin.google.com"]),
     ("Google Ads", "https://ads.google.com/", ["ads.google.com"]),

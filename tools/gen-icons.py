@@ -28,7 +28,7 @@ digitalocean cloudflare hetzner github gitlab vercel netlify render railway flyd
 mongodb stripe sentry datadog docker npm notion linear figma atlassian elevenlabs huggingface
 meta namecheap godaddy resend
 
-googledrive googlecalendar googledocs googlesheets googlemeet googlechat googleplay
+googledrive googlecalendar googledocs googlesheets googlemeet googlechat googleplay googlekeep
 googlesearchconsole googletagmanager googlemaps googlephotos googlecolab googleplaydeveloper
 youtube youtubestudio facebook instagram whatsapp messenger threads x bluesky mastodon reddit
 tiktok pinterest snapchat telegram discord signal twitch vimeo spotify soundcloud medium
