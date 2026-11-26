@@ -6,11 +6,18 @@
 // empty. This script then asks the dashboard which account it was, and either
 // switches to a tab already on that site and closes the empty one, or loads the
 // account in the empty tab. Tab addresses are compared here and are never sent anywhere.
+// @ts-check
 'use strict';
 
 const GO = /^\/accounts-dash\/go\/([0-9a-f]{1,32})$/;
 
-// 2: the tab is on the account's own address; 1: same site; 0: not a match.
+/**
+ * How well a tab answers for an account.
+ * 2: the tab is on the account's own address; 1: same site; 0: not a match.
+ * @param {string} tabUrl
+ * @param {URL} target  the account's address
+ * @param {boolean} strict  only a tab on the account's own address counts
+ */
 function rank(tabUrl, target, strict) {
   let url;
   try { url = new URL(tabUrl); } catch { return 0; }
@@ -23,6 +30,7 @@ function rank(tabUrl, target, strict) {
   return strict ? 0 : 1;
 }
 
+/** @param {chrome.webNavigation.Details} details  the navigation to the dashboard's short-lived address */
 async function handle(details) {
   if (details.frameId !== 0) return;
   const nav = new URL(details.url);
@@ -43,12 +51,13 @@ async function handle(details) {
   const target = new URL(info.url);
   if (target.protocol !== 'https:' && target.protocol !== 'http:') return;
 
+  /** @type {chrome.tabs.Tab | null} */
   let best = null;
   let bestScore = 0;
   for (const tab of await chrome.tabs.query({})) {
     if (tab.id === details.tabId || tab.incognito) continue;
     const score = rank(tab.url || tab.pendingUrl || '', target, info.strict === true);
-    if (score > bestScore || (score && score === bestScore && (tab.lastAccessed || 0) > (best.lastAccessed || 0))) {
+    if (score > bestScore || (score && score === bestScore && (tab.lastAccessed || 0) > (best?.lastAccessed || 0))) {
       best = tab;
       bestScore = score;
     }

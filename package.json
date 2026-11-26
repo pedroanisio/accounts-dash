@@ -1,0 +1,10 @@
+{
+  "name": "accounts-dash",
+  "private": true,
+  "description": "Only for the JavaScript tests and the type check. The tool itself needs neither Node nor this file.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/js/*.test.js",
+    "check": "npx --yes --package typescript@7 tsc -p jsconfig.json"
+  }
+}

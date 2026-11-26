@@ -65,6 +65,10 @@ class ServerCase(unittest.TestCase):
         (web / "index.html").write_text("<!doctype html><title>Accounts</title>")
         (web / "app.js").write_text("'use strict';")
         (web / "secret.txt").write_text("not served")
+        (web / "js").mkdir()
+        (web / "js" / "logic.js").write_text("export const one = 1;")
+        (web / "js" / "notes.txt").write_text("not served")
+        (web / "js" / "inner.js").mkdir()
 
         self.store, self.browser, self.log = MemoryStore(), FakeBrowser(), MemoryHelperLog()
         self.server = DashServer(0)                         # any free port
@@ -133,6 +137,16 @@ class Api(ServerCase):
         self.assertEqual(self.ask("GET", "/app.js")[0], 200)
         for path in ("/secret.txt", "/index.html", "/../secret.txt", "/%2e%2e/secret.txt", "//secret.txt"):
             self.assertEqual(self.ask("GET", path)[:2], (404, {"error": "Not found."}), path)
+
+    def test_the_pages_modules_are_served_and_nothing_else_from_their_folder(self):
+        status, body, response = self.ask("GET", "/js/logic.js")
+        self.assertEqual((status, body), (200, b"export const one = 1;"))
+        self.assertEqual(response.getheader("Content-Type"), "text/javascript; charset=utf-8")
+        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        for path in ("/js/", "/js/nope.js", "/js/notes.txt", "/js/inner.js", "/js/../app.js", "/js/%2e%2e/app.js",
+                     "/js/../secret.txt", "/js//logic.js", "/js/logic.js/", "/js/LOGIC.JS", "/js"):
+            self.assertEqual(self.ask("GET", path)[:2], (404, {"error": "Not found."}), path)
+        self.assertEqual(self.ask("POST", "/js/logic.js", {})[0], 404)
 
     def test_an_account_from_added_to_deleted(self):
         acc = self.add()

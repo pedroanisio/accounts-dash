@@ -61,6 +61,19 @@ for _path, (_name, _ctype) in STATIC.items():   # only these files; the path nev
     route("GET", _path)(_static(_name, _ctype))
 
 
+@route("GET", "/js/*")
+def page_module(ctx: Context, req: Request) -> Response:
+    """One of the modules app.js is made of. The name asked for is looked up among the files
+    that are in web/js; it is never made into a path, so it cannot name a file anywhere else."""
+    name = req.params["rest"]
+    folder = ctx.web_dir / "js"
+    if name.endswith(".js") and folder.is_dir():
+        for entry in folder.iterdir():
+            if entry.name == name and entry.is_file():
+                return Response(200, entry.read_bytes(), "text/javascript; charset=utf-8")
+    raise NotFound("Not found.")
+
+
 @route("GET", "/api/ping")
 def ping(ctx: Context, req: Request):
     return {"app": "accounts-dash"}

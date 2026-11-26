@@ -112,9 +112,10 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 |---|---|
 | `accounts-dash` | Starts the tool. It only adds `src/` to Python's path and calls the command line |
 | `src/accounts_dash/` | Server and command-line tool (Python standard library), in layers. See "Code" below |
-| `tests/` | Tests. `python3 -m unittest` runs them |
-| `web/` | Dashboard page, with the bundled brand icons in `web/icons.js` |
+| `tests/` | Tests. `python3 -m unittest` runs the Python ones; the ones for the page and the tab helper are in `tests/js/` |
+| `web/` | Dashboard page: `index.html`, `style.css`, the entry `app.js`, its modules in `web/js/`, and the bundled brand icons in `web/icons.js` |
 | `tools/gen-icons.py` | Rebuilds `web/icons.js` |
+| `jsconfig.json`, `types/`, `package.json` | Only for checking the JavaScript: what the type check reads, the few names it must be told about (Chrome's extension API, `window.SERVICE_ICONS`), and the two commands. The tool needs none of them |
 | `extension/` | The tab helper for Chrome. With the Flatpak Chrome, `./accounts-dash helper` copies it to `~/.var/app/com.google.Chrome/config/accounts-dash-helper`, where that Chrome can read it; run the command again after changing the extension |
 | `~/.local/state/accounts-dash/helper.json` | Which profiles last opened an account through the helper |
 | `~/.cache/accounts-dash/icons/` | Site icons copied from Chrome, one picture per site |
@@ -143,6 +144,25 @@ If the registry file is damaged, or is some other file, every command stops and 
 
 `tests/test_layers.py` fails when a part imports one it should not. It also fails when `domain/`, `ports.py` or `usecases/` import a module outside the short list it allows them, or call something that reads or writes (`open`, `print`, a path's `read_text`, `exists` and the like). It reads the source and runs none of it, so it catches the ordinary mistake and not code that builds a name while it runs. To add a route, write a function under `@route(...)` in `server/api.py` that calls a use case. To add a rule, put it in `domain/` and test it there.
 
+### The page
+
+`web/app.js` is the entry: it wires the buttons and the keyboard, then loads the data. The rest is in `web/js/`, as modules the browser loads as they are. Nothing is built or bundled. A module imports only modules from the rows above its own:
+
+| Modules | What they hold |
+|---|---|
+| `types.js`, `logic.js` | The shapes of the data, written as JSDoc types, and the rules as plain functions that need no page: sorting, search words, tags, times, which icon, how lanes split into columns |
+| `store.js`, `dom.js`, `api.js` | What the server last sent and what the page is showing, with the questions asked of it; finding and building elements; calling the server |
+| `actions.js` | Load the data again, go to a page, open an account |
+| `service-icons.js`, `combo.js`, `drag.js`, `selection.js` | Icons, the picker with suggestions, dragging cards and lanes, the keyboard selection |
+| `account-dialog.js` and the six other `*-dialog.js` | One dialog each: its fields, saving, deleting |
+| `cards.js`, `sidebar.js` | An account as a card or a row; the list of pages on the left |
+| `lanes.js`, `page-head.js` | Groups as lanes packed into columns; the heading of a page and its buttons |
+| `page.js` | Draws the whole page |
+
+Types are JSDoc comments in ordinary `.js` files, and every file starts with `// @ts-check`, so an editor that knows TypeScript marks a mistake as you type. `tests/js/modules.test.js` fails when a module imports one it should not, when a file in `web/js/` has no place in the table above, and when the code asks for an element that `index.html` does not have.
+
+The server sends `web/js/*.js` and no other file from that folder. After adding a module, give it a row in the table in `tests/js/modules.test.js`. A server that was running before `web/js/` existed must be started again.
+
 ### Tests
 
 ```sh
@@ -152,7 +172,16 @@ python3 -m unittest tests.test_server -v
 
 The tests need nothing installed. They never start Chrome and never read or write your registry: the use cases run against the in-memory stand-ins in `tests/fakes.py`, the file adapters work in temporary folders, and the HTTP tests start the server on a free port with those stand-ins behind it. `tests/test_cli.py` runs each command the same way, and then runs the `./accounts-dash` file itself (`serve`, `stop`, `ui`, `list`, `open`) with a temporary home folder, a free port and `ACCOUNTS_DASH_DRY_RUN=1`, which prints the Chrome command instead of running it.
 
-They pass on Python 3.9 and on 3.14. On 3.9 one test is skipped: the check that nothing outside the standard library is imported needs the list of standard modules that Python has from 3.10.
+The JavaScript has its own tests, which need Node and nothing installed (they were run with Node 24):
+
+```sh
+node --test tests/js/*.test.js   # or: npm test
+npm run check                    # the type check; downloads TypeScript the first time
+```
+
+They run the rules and the store as they are, since neither needs a page, and they run `extension/worker.js` with stand-ins for Chrome's API. They do not open a browser: what a click does on the page is not tested here. Node is needed for these two commands only, never to run the tool.
+
+The Python tests pass on Python 3.9 and on 3.14. On 3.9 one test is skipped: the check that nothing outside the standard library is imported needs the list of standard modules that Python has from 3.10.
 
 These environment variables point the tool somewhere else, which is how to try a change without touching your own data:
 
