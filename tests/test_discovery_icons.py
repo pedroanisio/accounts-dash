@@ -34,6 +34,14 @@ class Discovery(unittest.TestCase):
         with self.assertRaisesRegex(UserError, "Chrome was not found"):
             discover(MemoryStore(), FakeBrowser(available=False), FakeHistory())
 
+    def test_a_site_shared_by_two_built_ins_is_suggested_as_the_one_that_names_its_host(self):
+        # Jira and Confluence are both on <site>.atlassian.net, and a visit only says which host it was.
+        history = FakeHistory({"Default": [("acme.atlassian.net", 40, 100), ("home.atlassian.com", 2, 50)]})
+        result = discover(MemoryStore(), FakeBrowser(), history)
+        self.assertEqual(result["suggestions"], [
+            {"profile": "Default", "service": "Atlassian", "url": "https://home.atlassian.com/", "visits": 42, "last_visit": 100},
+        ])
+
     def test_a_built_in_keeps_its_host(self):
         exact, suffix = host_index([("One", "", ["a.example", ".s.example"]), ("Two", "", ["a.example", ""])])
         self.assertEqual((exact, suffix), ({"a.example": "One"}, [(".s.example", "One")]))

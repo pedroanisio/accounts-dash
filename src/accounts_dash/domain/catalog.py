@@ -17,6 +17,7 @@ BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Google Analytics", "https://analytics.google.com/", ["analytics.google.com"]),
     ("Firebase", "https://console.firebase.google.com/", ["console.firebase.google.com"]),
     ("Google AI Studio", "https://aistudio.google.com/", ["aistudio.google.com"]),
+    ("YouTube", "https://www.youtube.com/", ["www.youtube.com", "youtube.com", "m.youtube.com"]),
     ("Claude", "https://claude.ai/", ["claude.ai"]),
     ("Claude Console", "https://platform.claude.com/", ["platform.claude.com", "console.anthropic.com"]),
     ("ChatGPT", "https://chatgpt.com/", ["chatgpt.com"]),
@@ -28,6 +29,7 @@ BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Hetzner", "https://console.hetzner.cloud/", ["console.hetzner.cloud", "console.hetzner.com"]),
     ("GitHub", "https://github.com/", ["github.com"]),
     ("GitLab", "https://gitlab.com/", ["gitlab.com"]),
+    ("Bitbucket", "https://bitbucket.org/", ["bitbucket.org"]),
     ("Vercel", "https://vercel.com/dashboard", ["vercel.com"]),
     ("Netlify", "https://app.netlify.com/", ["app.netlify.com"]),
     ("Render", "https://dashboard.render.com/", ["dashboard.render.com"]),
@@ -45,6 +47,9 @@ BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Linear", "https://linear.app/", ["linear.app"]),
     ("Figma", "https://www.figma.com/", ["www.figma.com"]),
     ("Atlassian", "https://home.atlassian.com/", ["home.atlassian.com", ".atlassian.net"]),
+    # A Confluence site lives at <site>.atlassian.net/wiki, on the host Jira uses too. History is
+    # matched by host, so those visits count for Atlassian and Confluence is only offered as a preset.
+    ("Confluence", "https://home.atlassian.com/", []),
     ("ElevenLabs", "https://elevenlabs.io/app", ["elevenlabs.io"]),
     ("Hugging Face", "https://huggingface.co/", ["huggingface.co"]),
     ("Meta Business", "https://business.facebook.com/", ["business.facebook.com"]),
