@@ -1,62 +1,58 @@
 """Suggest accounts to register, from the services each identity has visited."""
 from __future__ import annotations
 
-from typing import Iterable
-
-from ..domain.catalog import all_services
+from ..domain.catalog import all_services, switcher
 from ..domain.errors import UserError
-from ..domain.models import ServiceEntry
+from ..domain.hosts import is_under
+from ..domain.matching import Match, ServiceIndex
+from ..domain.validation import FIELD_LIMITS
 from ..ports import Browser, HistoryReader, RegistryStore, Unavailable
 
 MIN_VISITS = 3
 
 
-def host_index(services: Iterable[ServiceEntry]) -> tuple[dict[str, str], list[tuple[str, str]]]:
-    """Service names by exact host, and by host ending."""
-    exact: dict[str, str] = {}
-    suffix: list[tuple[str, str]] = []
-    for name, _url, hosts in services:
-        for host in hosts:
-            if host.startswith("."):
-                suffix.append((host, name))
-            elif host:
-                exact.setdefault(host, name)  # a built-in keeps its host
-    return exact, suffix
-
-
 def discover(store: RegistryStore, browser: Browser, history: HistoryReader) -> dict:
-    """Suggest (identity, service) pairs from each profile's history.
+    """Suggest accounts from each profile's history: one for a service the identity uses,
+    or one for each of its addresses where the service has an account per address.
 
-    Only visit counts for the hosts of known services are kept. Nothing is
-    stored and nothing leaves the machine.
+    Only visit counts are kept, for the known services and those addresses of theirs.
+    Nothing is stored and nothing leaves the machine.
     """
     if not browser.available:
         raise UserError("Chrome was not found on this machine.")
     data = store.read()
     services = all_services(data)
-    have = {(a["profile"], a["service"].lower()) for a in data["accounts"]}
-    exact, suffix = host_index(services)
+    index = ServiceIndex(services)
     urls = {name: url for name, url, _ in services}
     suggestions, skipped = [], []
     for prof in browser.profiles():
-        found: dict[str, list[int]] = {}
+        found: dict[Match, list[int]] = {}
         try:
             for visit in history.visits(prof["dir"]):
-                name = exact.get(visit.host)
-                if name is None:
-                    name = next((n for s, n in suffix if visit.host.endswith(s)), None)
-                if name is None:
+                match = index.match(visit.host, visit.path)
+                if match is None:
                     continue
-                entry = found.setdefault(name, [0, 0])
+                entry = found.setdefault(match, [0, 0])
                 entry[0] += visit.count
                 entry[1] = max(entry[1], visit.last)
         except Unavailable as exc:
             skipped.append({"profile": prof["dir"], "error": str(exc)})
             continue
-        for name, (visits, last) in found.items():
-            if visits < MIN_VISITS or (prof["dir"], name.lower()) in have:
+        often = {match: seen for match, seen in found.items() if seen[0] >= MIN_VISITS}
+        own = [acc for acc in data["accounts"] if acc["profile"] == prof["dir"]]
+        named = {acc["service"].lower() for acc in own}
+        # A service whose addresses were found is suggested by address, not once more as a whole.
+        by_address = {match.service for match in often if match.address}
+        for match, (visits, last) in often.items():
+            if match.address:
+                if any(is_under(acc["url"], match.address) for acc in own):
+                    continue
+            elif match.service.lower() in named or match.service in by_address:
                 continue
-            suggestions.append({"profile": prof["dir"], "service": name, "url": urls[name],
+            suggestions.append({"profile": prof["dir"], "service": match.service,
+                                "label": match.label[:FIELD_LIMITS["label"]],
+                                "url": match.address or urls[match.service],
+                                "via": switcher(match.service, match.address) if match.address else "",
                                 "visits": visits, "last_visit": last})
     suggestions.sort(key=lambda s: -s["visits"])
     return {"suggestions": suggestions, "skipped": skipped}

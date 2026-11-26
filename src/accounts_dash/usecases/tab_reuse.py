@@ -5,6 +5,7 @@ through a short-lived address of the server's own, which carries a ticket. Where
 the helper extension is installed, it marks the request for that address; the tab
 is then left empty and the helper switches to a tab already on the site, or loads
 the account in the empty tab. Without the helper the address forwards to the account.
+An account with an address to open through is loaded and forwarded there instead.
 """
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ def _start_timer(seconds: float, action: Callable[[], None]) -> None:
 class Ticket:
     account_id: str
     profile: str
-    url: str
+    url: str            # the account's address: a tab on it is reused
+    start: str          # what a new tab is given
     strict: bool        # only a tab on the account's own address may be reused
     expires: float
     state: str = "new"  # new -> waiting -> claimed or fallback
@@ -61,7 +63,7 @@ class TabReuse:
                 del self._tickets[old]
             self._tickets[token] = Ticket(
                 account_id=acc["id"], profile=acc["profile"], url=acc["url"],
-                expires=now + self._ticket_seconds,
+                start=acc.get("via") or acc["url"], expires=now + self._ticket_seconds,
                 # Another account on the same site and identity: only a tab on this
                 # account's own address may be reused.
                 strict=any(other["id"] != acc["id"] and other["profile"] == acc["profile"]
@@ -83,7 +85,7 @@ class TabReuse:
             raise NotFound("This link has expired.")
         self._helper_log.note(ticket.profile, helper)
         if not helper:
-            return ticket.url
+            return ticket.start
         with self._lock:
             wait = ticket.state == "new"
             if wait:
@@ -92,15 +94,22 @@ class TabReuse:
             self._start_timer(self._helper_seconds, lambda: self._fallback(ticket))
         return None
 
-    def claim(self, account_id: str, token: Optional[str], helper: bool) -> Ticket:
+    def claim(self, account_id: str, token: Optional[str], helper: bool, knows_start: bool = False) -> Ticket:
         """The helper asks what to open for a ticket."""
         ticket = self._find(account_id, token)
         if not ticket or not helper:
             raise NotFound("Not found.")
+        # A helper installed before accounts could be opened through another address
+        # would load the account's own address in the new tab.
+        outdated = ticket.start != ticket.url and not knows_start
         with self._lock:
             if ticket.state == "fallback":
                 raise Conflict("Already opened in a new tab.")
-            ticket.state = "claimed"
+            ticket.state = "fallback" if outdated else "claimed"
+        if outdated:
+            self._notify("the helper is an older version; opened a new tab")
+            self._browser.launch(ticket.profile, ticket.start)
+            raise Conflict("Opened in a new tab.")
         return ticket
 
     def _fallback(self, ticket: Ticket) -> None:
@@ -110,4 +119,4 @@ class TabReuse:
                 return
             ticket.state = "fallback"
         self._notify("helper did not answer; opened a new tab")
-        self._browser.launch(ticket.profile, ticket.url)
+        self._browser.launch(ticket.profile, ticket.start)

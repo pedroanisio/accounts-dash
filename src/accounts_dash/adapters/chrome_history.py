@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Iterator, Optional
 
-from ..domain.hosts import https_host
+from ..domain.hosts import https_page
 from ..ports import Unavailable, Visit
 from ._sqlite import snapshot
 from .chrome import ChromeInstall
@@ -28,7 +28,8 @@ class ChromeHistory:
                     "SELECT url, visit_count, last_visit_time FROM urls "
                     "WHERE url LIKE 'https://%'")
                 for url, visits, last in rows:
-                    yield Visit(https_host(url), visits or 0,
-                                int(last / 1_000_000 - CHROME_EPOCH) if last else 0)
+                    host, path = https_page(url)
+                    yield Visit(host, visits or 0,
+                                int(last / 1_000_000 - CHROME_EPOCH) if last else 0, path)
         except (OSError, sqlite3.Error) as exc:
             raise Unavailable(str(exc)) from exc

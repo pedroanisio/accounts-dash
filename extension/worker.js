@@ -5,7 +5,8 @@
 // that request so the dashboard knows this helper is here and leaves the new tab
 // empty. This script then asks the dashboard which account it was, and either
 // switches to a tab already on that site and closes the empty one, or loads the
-// account in the empty tab. Tab addresses are compared here and are never sent anywhere.
+// account in the empty tab: its own address, or the one the dashboard says it is opened
+// through. Tab addresses are compared here and are never sent anywhere.
 // @ts-check
 'use strict';
 
@@ -38,10 +39,10 @@ async function handle(details) {
   const ticket = nav.searchParams.get('t');
   if (!match || !ticket) return;
 
-  const res = await fetch(`${nav.origin}/api/go/${match[1]}?t=${encodeURIComponent(ticket)}`, {
+  const res = await fetch(`${nav.origin}/api/go/${match[1]}?t=${encodeURIComponent(ticket)}&v=2`, {
     headers: { 'X-Accounts-Dash-Helper': '1' }, cache: 'no-store',
   });
-  if (res.status === 409) {           // the dashboard gave up waiting and opened a tab itself
+  if (res.status === 409) {           // the dashboard opened a tab itself: it gave up waiting, or this helper is too old
     await chrome.tabs.remove(details.tabId);
     return;
   }
@@ -50,6 +51,9 @@ async function handle(details) {
   if (info.app !== 'accounts-dash' || typeof info.url !== 'string') return;
   const target = new URL(info.url);
   if (target.protocol !== 'https:' && target.protocol !== 'http:') return;
+  // Where a new tab starts: the account's address, or the one it is opened through.
+  const start = typeof info.start === 'string' ? new URL(info.start) : target;
+  if (start.protocol !== 'https:' && start.protocol !== 'http:') return;
 
   /** @type {chrome.tabs.Tab | null} */
   let best = null;
@@ -63,7 +67,7 @@ async function handle(details) {
     }
   }
   if (!best) {
-    await chrome.tabs.update(details.tabId, { url: target.href });
+    await chrome.tabs.update(details.tabId, { url: start.href });
     return;
   }
   await chrome.tabs.update(best.id, { active: true });

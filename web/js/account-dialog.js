@@ -12,8 +12,8 @@ import {
   countBy, identityLong, pageAccounts, profileOf, serviceEntries, serviceOf, serviceUrl, state, view,
 } from './store.js';
 
-const TEXT_FIELDS = /** @type {const} */ (['service', 'label', 'project', 'env', 'url', 'login', 'notes']);
-const SAVED_FIELDS = ['service', 'label', 'project', 'env', 'profile', 'url', 'login', 'notes'];
+const TEXT_FIELDS = /** @type {const} */ (['service', 'label', 'project', 'env', 'url', 'via', 'login', 'notes']);
+const SAVED_FIELDS = ['service', 'label', 'project', 'env', 'profile', 'url', 'via', 'login', 'notes'];
 
 /** The account being edited, null for a new one. @type {string | null} */
 let editingId = null;

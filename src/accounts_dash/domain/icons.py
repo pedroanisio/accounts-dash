@@ -18,7 +18,8 @@ def icon_targets(services: Iterable[ServiceEntry], accounts: Iterable[Account]) 
     for _name, url, hosts in services:
         key = url_host(url)
         if key:
-            targets.setdefault(key, set()).update(h for h in hosts if h and h != key)
+            # An entry with a path is for a host the service shares, whose icon may be another's.
+            targets.setdefault(key, set()).update(h for h in hosts if h and h != key and "/" not in h)
     for acc in accounts:
         key = url_host(acc.get("url"))
         if key:

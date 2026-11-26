@@ -17,6 +17,7 @@ from ..usecases.tab_reuse import TabReuse
 from .router import BODY_LIMIT, Request, Response, Router
 
 GO_PATH = "/accounts-dash/go/"
+HELPER_VERSION = "2"        # the helper that loads the address an account is opened through
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -104,8 +105,9 @@ def go(ctx: Context, req: Request):
 
 @route("GET", "/api/go/*")
 def go_claim(ctx: Context, req: Request):
-    ticket = ctx.tabs.claim(req.params["rest"], req.query.get("t"), req.helper)
-    return {"app": "accounts-dash", "url": ticket.url, "strict": ticket.strict}
+    ticket = ctx.tabs.claim(req.params["rest"], req.query.get("t"), req.helper,
+                            knows_start=req.query.get("v") == HELPER_VERSION)
+    return {"app": "accounts-dash", "url": ticket.url, "start": ticket.start, "strict": ticket.strict}
 
 
 # ── Export and import ─────────────────────────────────────────────────────

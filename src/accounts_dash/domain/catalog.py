@@ -6,7 +6,9 @@ import urllib.parse
 from .models import Registry, ServiceEntry
 
 # Services offered as presets and looked for by "Suggest from history".
-# (name, start URL, hosts). A host starting with "." matches any subdomain.
+# (name, start URL, hosts). A host starting with "." matches any subdomain. A host followed by
+# the start of a path is for a service that has one account per address: a site, a channel
+# (see domain.matching.ServiceIndex).
 BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Gmail", "https://mail.google.com/", ["mail.google.com"]),
     ("Outlook", "https://outlook.live.com/mail/",
@@ -19,7 +21,9 @@ BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Firebase", "https://console.firebase.google.com/", ["console.firebase.google.com"]),
     ("Google AI Studio", "https://aistudio.google.com/", ["aistudio.google.com"]),
     ("YouTube", "https://www.youtube.com/", ["www.youtube.com", "youtube.com", "m.youtube.com"]),
-    ("YouTube Studio", "https://studio.youtube.com/", ["studio.youtube.com"]),
+    # A channel's id is UC and 22 more characters. History also holds “/channel/UC” alone, which is no channel's address.
+    ("YouTube Studio", "https://studio.youtube.com/",
+     ["studio.youtube.com", r"studio.youtube.com/channel/(UC[\w-]{22})"]),
     ("Claude", "https://claude.ai/", ["claude.ai"]),
     ("Claude Console", "https://platform.claude.com/", ["platform.claude.com", "console.anthropic.com"]),
     ("ChatGPT", "https://chatgpt.com/", ["chatgpt.com"]),
@@ -49,17 +53,28 @@ BUILTIN_SERVICES: list[ServiceEntry] = [
     ("Linear", "https://linear.app/", ["linear.app"]),
     ("Figma", "https://www.figma.com/", ["www.figma.com"]),
     ("Atlassian", "https://home.atlassian.com/", ["home.atlassian.com", ".atlassian.net"]),
-    # A Confluence site lives at <site>.atlassian.net/wiki, on the host Jira uses too. History is
-    # matched by host, so those visits count for Atlassian and Confluence is only offered as a preset.
-    ("Confluence", "https://home.atlassian.com/", []),
+    # A Confluence site is at <site>.atlassian.net/wiki, on the host Jira uses too.
+    ("Confluence", "https://home.atlassian.com/", [".atlassian.net/wiki"]),
     ("ElevenLabs", "https://elevenlabs.io/app", ["elevenlabs.io"]),
     ("Hugging Face", "https://huggingface.co/", ["huggingface.co"]),
+    ("Facebook", "https://www.facebook.com/", ["www.facebook.com", "facebook.com", "m.facebook.com"]),
     ("Meta Business", "https://business.facebook.com/", ["business.facebook.com"]),
     ("Namecheap", "https://ap.www.namecheap.com/", ["ap.www.namecheap.com"]),
     ("GoDaddy", "https://account.godaddy.com/", ["account.godaddy.com", "dcc.godaddy.com"]),
     ("Twilio", "https://console.twilio.com/", ["console.twilio.com"]),
     ("Resend", "https://resend.com/", ["resend.com"]),
 ]
+
+# Where one sign-in holds several accounts of a service, the address of one is refused while
+# another is in use. It is then opened through an address that asks which account to use and
+# goes on to it. {address} stands for the account's address.
+SWITCHERS = {"YouTube Studio": "https://www.youtube.com/channel_switcher?next={address}"}
+
+
+def switcher(service: str, address: str) -> str:
+    """The address through which this address of a service is opened, "" when it opens as it is."""
+    pattern = SWITCHERS.get(service)
+    return pattern.format(address=urllib.parse.quote(address, safe="")) if pattern else ""
 
 
 def all_services(data: Registry) -> list[ServiceEntry]:

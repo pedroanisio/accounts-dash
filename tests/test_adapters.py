@@ -215,18 +215,18 @@ class ChromeFiles(TempDir):
                                   "ACCOUNTS_DASH_CHROME_DIR": str(self.dir)}, home=self.dir)
         self.assertTrue(detect_chrome(settings).sandboxed)
 
-    def test_history_gives_host_count_and_time_per_address(self):
+    def test_history_gives_host_count_time_and_path_per_address(self):
         last = (1_700_000_000 + CHROME_EPOCH) * 1_000_000
         self.db("History", f"""
             CREATE TABLE urls (url TEXT, visit_count INTEGER, last_visit_time INTEGER);
-            INSERT INTO urls VALUES ('https://GitHub.com/org', 4, {last});
+            INSERT INTO urls VALUES ('https://GitHub.com/Org/repo?tab=a/b#L1', 4, {last});
             INSERT INTO urls VALUES ('https://github.com/', NULL, 0);
             INSERT INTO urls VALUES ('http://plain.example/', 9, {last});
         """)
         original = (self.dir / "Default" / "History").read_bytes()
         history = ChromeHistory(self.install)
         self.assertEqual([tuple(v) for v in history.visits("Default")],
-                         [("github.com", 4, 1_700_000_000), ("github.com", 0, 0)])
+                         [("github.com", 4, 1_700_000_000, "Org/repo"), ("github.com", 0, 0, "")])
         self.assertEqual((self.dir / "Default" / "History").read_bytes(), original)
         self.assertEqual(list(history.visits("Profile 9")), [])
         self.assertEqual(list(ChromeHistory(None).visits("Default")), [])

@@ -11,7 +11,7 @@ from .models import Account, Group, Profile, Registry
 TAG_LIMIT, MAX_TAGS = 24, 12
 NICK_LIMIT = 40
 FIELD_LIMITS = {"service": 60, "label": 80, "project": 60, "env": 24,
-                "profile": 64, "url": 2000, "login": 120, "notes": 500}
+                "profile": 64, "url": 2000, "via": 2000, "login": 120, "notes": 500}
 
 
 def is_web_url(url: object) -> bool:
@@ -66,6 +66,8 @@ def clean_account(raw: object, profiles: Iterable[Profile], group_ids: Collectio
     if acc["profile"] not in {p["dir"] for p in profiles}:
         raise UserError("Pick one of the Chrome profiles as the identity.")
     _require_web_url(acc["url"])
+    if acc["via"] and not is_web_url(acc["via"]):
+        raise UserError("The address to open through must start with http:// or https://.")
     if "groups" in raw:
         acc["groups"] = [g for g in dict.fromkeys(id_list(raw["groups"], "groups")) if g in group_ids]
     if "tags" in raw:

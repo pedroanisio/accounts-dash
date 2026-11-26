@@ -69,6 +69,14 @@ class Accounts(Case):
         accounts.open_account(self.store, self.browser, acc["id"], new_window=True, reuse_link=link)
         self.assertEqual([call[1] for call in self.browser.launched], [f"go:{acc['id']}:1", "https://github.com/"])
 
+    def test_an_account_with_an_address_to_open_through_is_opened_there(self):
+        acc = self.add(account(url="https://site.example/four", via="https://id.example/switch?to=4"))[0]
+        link = lambda acc, everyone: "go"
+        accounts.open_account(self.store, self.browser, acc["id"])
+        accounts.open_account(self.store, self.browser, acc["id"], new_window=True, reuse_link=link)
+        accounts.open_account(self.store, self.browser, acc["id"], reuse_link=link)     # the ticket carries it
+        self.assertEqual([call[1] for call in self.browser.launched], ["https://id.example/switch?to=4"] * 2 + ["go"])
+
     def test_open_refuses_what_is_not_registered_or_has_lost_its_profile(self):
         with self.assertRaisesRegex(NotFound, "no longer in the registry"):
             accounts.open_account(self.store, self.browser, "nope")

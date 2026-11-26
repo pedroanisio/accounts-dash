@@ -38,6 +38,7 @@ class Account(TypedDict, total=False):
     env: str
     profile: str
     url: str
+    via: str        # opened in place of url when no tab is reused; "" for none
     login: str
     notes: str
     groups: list[str]
@@ -56,5 +57,6 @@ class Registry(TypedDict, total=False):
 
 
 # A service as the matching code sees it: (name, start URL, hosts).
-# A host starting with "." matches any subdomain.
+# A host starting with "." matches any subdomain, and a host may be followed by
+# the start of a path (see domain.matching.ServiceIndex).
 ServiceEntry = tuple[str, str, list[str]]

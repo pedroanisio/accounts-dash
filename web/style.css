@@ -351,6 +351,7 @@ dialog input[type="file"] { padding: 6px; }
 .check-list label { display: flex; align-items: center; gap: 9px; padding: 6px 10px; font-weight: 400; border-bottom: 1px solid var(--border); cursor: pointer; }
 .check-list label:last-child { border-bottom: 0; }
 .check-list .svc { font-weight: 600; flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.check-list .which { font-weight: 400; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .check-list .stat { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; text-align: right; }
 .check-list .none { padding: 16px; color: var(--muted); text-align: center; }
 

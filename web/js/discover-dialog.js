@@ -34,12 +34,14 @@ export async function openDiscoverDialog() {
     if (!items.length) continue;
     list.append(h('h3', {}, h('span', { class: 'dot', color: colorOf(p.dir) }), identityLong(p.dir)));
     for (const s of items) {
-      list.append(h('label', {},
+      // One of several addresses of a service (a site, a channel) shows which one it is.
+      list.append(h('label', { title: s.url },
         h('input', {
           type: 'checkbox', checked: s.visits >= 10 && s.last_visit >= recent,
-          'data-profile': s.profile, 'data-service': s.service, 'data-url': s.url,
+          'data-profile': s.profile, 'data-service': s.service, 'data-url': s.url, 'data-via': s.via, 'data-label': s.label,
         }),
-        h('span', { class: 'svc' }, serviceIcon(s.service, s.url), s.service),
+        h('span', { class: 'svc' }, serviceIcon(s.service, s.url), s.service,
+          s.label ? h('span', { class: 'which' }, s.label) : null),
         h('span', { class: 'stat' }, `${s.visits} visits · last ${daysAgo(s.last_visit)}`)));
     }
   }
@@ -58,8 +60,8 @@ export async function openDiscoverDialog() {
 async function addDiscovered(e) {
   e.preventDefault();
   const picked = ticked($('discover-list')).map((box) => ({
-    service: box.dataset.service, profile: box.dataset.profile, url: box.dataset.url,
-    label: '', project: '', env: '', login: '', notes: '',
+    service: box.dataset.service, profile: box.dataset.profile, url: box.dataset.url, via: box.dataset.via || '',
+    label: box.dataset.label || '', project: '', env: '', login: '', notes: '',
   }));
   if (!picked.length) { $('dlg-discover', HTMLDialogElement).close(); return; }
   try {

@@ -6,6 +6,7 @@ from accounts_dash.usecases.tab_reuse import TabReuse
 from .fakes import Clock, FakeBrowser, MemoryHelperLog
 
 ACC = {"id": "a1", "profile": "Default", "url": "https://github.com/org"}
+SWITCHED = {"id": "a4", "profile": "Default", "url": "https://site.example/four", "via": "https://id.example/switch?to=4"}
 
 
 class Tabs(unittest.TestCase):
@@ -59,6 +60,32 @@ class Tabs(unittest.TestCase):
         strict = lambda others: self.tabs.claim("a1", self.tabs.issue(ACC, [ACC, *others]), helper=True).strict
         self.assertTrue(strict([same_site]))
         self.assertFalse(strict([other_identity]))
+
+    def test_a_new_tab_starts_at_the_address_the_account_is_opened_through(self):
+        # A tab is still compared with the account's own address.
+        token = self.tabs.issue(SWITCHED, [SWITCHED])
+        self.assertEqual(self.tabs.arrive("a4", token, helper=False), "https://id.example/switch?to=4")
+        token = self.tabs.issue(SWITCHED, [SWITCHED])
+        self.tabs.arrive("a4", token, helper=True)
+        ticket = self.tabs.claim("a4", token, helper=True, knows_start=True)
+        self.assertEqual((ticket.url, ticket.start), ("https://site.example/four", "https://id.example/switch?to=4"))
+        token = self.tabs.issue(SWITCHED, [SWITCHED])
+        self.tabs.arrive("a4", token, helper=True)
+        self.timers[-1][1]()                        # the helper did not answer
+        self.assertEqual(self.browser.launched, [("Default", "https://id.example/switch?to=4", False, False)])
+
+    def test_a_helper_that_would_load_the_accounts_own_address_gets_a_new_tab_instead(self):
+        token = self.tabs.issue(SWITCHED, [SWITCHED])
+        self.tabs.arrive("a4", token, helper=True)
+        with self.assertRaises(Conflict):           # the helper closes its empty tab on this
+            self.tabs.claim("a4", token, helper=True)
+        self.assertEqual(self.browser.launched, [("Default", "https://id.example/switch?to=4", False, False)])
+        self.assertEqual(self.notes, ["the helper is an older version; opened a new tab"])
+        self.timers[-1][1]()                        # and the timer does not open it a second time
+        self.assertEqual(len(self.browser.launched), 1)
+        # An account without such an address is the same for every helper.
+        token = self.tabs.issue(ACC, [ACC])
+        self.assertEqual(self.tabs.claim("a1", token, helper=True).start, "https://github.com/org")
 
     def test_expired_tickets_are_dropped_when_a_new_one_is_issued(self):
         self.tabs.issue(ACC, [ACC])

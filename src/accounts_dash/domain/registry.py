@@ -9,7 +9,7 @@ from .models import Account, Registry
 from .validation import FIELD_LIMITS, id_list, is_web_url
 
 VERSION = 2
-OPTIONAL_TEXT = ("label", "project", "env", "login", "notes")     # "" when an older version did not write them
+OPTIONAL_TEXT = ("label", "project", "env", "via", "login", "notes")     # "" when an older version did not write them
 COUNTERS = ("created", "last_opened", "open_count")
 
 
@@ -69,6 +69,8 @@ def upgrade(data: Registry) -> Registry:
                 acc.setdefault(field, 0)
         _need_texts(acc, ("id", *FIELD_LIMITS), f"Account {n}")
         _need_web_url(acc, f"Account {n}")
+        if acc["via"] and not is_web_url(acc["via"]):
+            raise UserError(f"Account {n} is opened through an address that does not start with http:// or https://.")
         for field in ("groups", "tags"):
             if not _is_texts(acc[field]):
                 raise UserError(f"Account {n} has something other than a list of text for “{field}”.")

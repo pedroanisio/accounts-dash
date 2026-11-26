@@ -74,8 +74,10 @@ def open_account(store: RegistryStore, browser: Browser, account_id: str,
         if acc["profile"] not in profiles:
             raise UserError(f"Chrome profile “{acc['profile']}” no longer exists. "
                             "Edit the account and pick another identity.")
-        address = acc["url"]
-        if reuse_link and not new_window and url_host(address):
+        # An account that another one of the identity must not be signed in for is opened
+        # through an address that switches to it first.
+        address = acc.get("via") or acc["url"]
+        if reuse_link and not new_window and url_host(acc["url"]):
             address = reuse_link(acc, data["accounts"])
         browser.launch(acc["profile"], address, new_window=new_window)
         acc["last_opened"] = int(time.time())

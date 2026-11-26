@@ -59,6 +59,7 @@ class Visit(NamedTuple):
     host: str
     count: int
     last: int           # seconds since 1970, 0 when not known
+    path: str = ""      # what follows the host, without what comes after “?” or “#”
 
 
 class HistoryReader(Protocol):

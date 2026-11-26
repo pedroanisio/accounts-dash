@@ -204,7 +204,23 @@ class Api(ServerCase):
         claim = path.replace("/accounts-dash/go/", "/api/go/")
         self.assertEqual(self.ask("GET", claim)[0], 404)                    # not the helper
         self.assertEqual(self.ask("GET", claim, headers=helper)[:2],
-                         (200, {"app": "accounts-dash", "url": "https://github.com/", "strict": False}))
+                         (200, {"app": "accounts-dash", "url": "https://github.com/", "start": "https://github.com/",
+                                "strict": False}))
+
+    def test_an_account_opened_through_another_address_needs_a_helper_that_knows_of_it(self):
+        acc = self.add(url="https://site.example/four", via="https://id.example/switch?to=4")
+        helper = {"X-Accounts-Dash-Helper": "1"}
+
+        def claim(version):
+            self.ask("POST", f"/api/open/{acc['id']}", {})
+            path = self.browser.launched.pop()[1][len(base_url(self.port)):]
+            self.ask("GET", path, headers=helper)
+            return self.ask("GET", path.replace("/accounts-dash/go/", "/api/go/") + version, headers=helper)[:2]
+        self.assertEqual(claim("&v=2"), (200, {"app": "accounts-dash", "url": "https://site.example/four",
+                                               "start": "https://id.example/switch?to=4", "strict": False}))
+        self.assertEqual(self.browser.launched, [])
+        self.assertEqual(claim("")[0], 409)         # an older helper: the dashboard opens the tab
+        self.assertEqual(self.browser.launched, [("Default", "https://id.example/switch?to=4", False, False)])
 
     def test_icon_export_import_and_discover(self):
         self.add()

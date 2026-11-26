@@ -43,6 +43,9 @@ The order of the lanes is yours:
 - ↑ and ↓ move the selection through the search results, or through the cards of a page. Enter opens the selected account, and Shift+Enter opens it in a new window.
 - **Add account** registers one by hand. It starts with the project, group, tag, identity or service of the page you are on. Service, Project and Environment each open a list as you type: names that start with what you typed come first, ↑ and ↓ move, Enter picks, Esc closes the list. You can still type a name that is not in the list.
 - **Suggest from history** lists the known services each identity has visited at least three times, so you can register them in one go. The ones visited ten times or more, and in the last 90 days, start ticked. It reads a temporary copy of each profile's history and keeps only visit counts for the built-in services and the ones you added.
+  - A service with one account per address is suggested once for each address visited: YouTube Studio for each channel (`studio.youtube.com/channel/UC…`), Confluence for each site (`<site>.atlassian.net/wiki`). The account gets that address as its URL, and the channel's id or the site's name as its name, to change to what you call it. History does not hold a channel's name.
+  - Such an address is not suggested again once the identity has an account at it or under it, whatever service that account names.
+  - YouTube Studio refuses a channel's address ("you don't have permission to view this page") while another channel of the same sign-in is in use. So a suggested channel is opened through YouTube's list of channels, where you pick it; see "Open through" below.
 
 The page reads the registry again each time its window gets the focus, so a change made from a terminal is there when you come back to it.
 
@@ -74,6 +77,17 @@ How it decides:
 - Shift+click still opens a new window, and a profile without the helper keeps opening new tabs.
 
 An identity's page shows "reuses open tabs" once an account was opened there through the helper, and `./accounts-dash helper` lists every profile. The helper only compares tab addresses inside Chrome; it sends none of them anywhere. It asks for four things: the "tabs" permission to read those addresses, "webNavigation" to see the dashboard open an account, "declarativeNetRequestWithHostAccess" to mark that one request so the dashboard knows the helper is there, and access to `http://127.0.0.1` to talk to the dashboard. If the helper does not answer within 3 seconds, the dashboard opens a new tab as before.
+
+### Open through
+
+Some services hold several accounts under one sign-in and refuse the address of one while another is in use. YouTube Studio answers a channel's address with "you don't have permission to view this page". For such an account, fill in "Open through" with an address that switches to the account and then goes on to its URL. A new tab starts at that address. A tab already on the account's URL is reused as it is, and the URL remains what tells the accounts of a site apart.
+
+For a YouTube Studio channel there are two such addresses:
+
+- `https://www.youtube.com/channel_switcher?next=<the channel's Studio URL>` lists your channels and goes on once you pick one. "Suggest from history" fills this in.
+- `https://www.youtube.com/signin?action_handle_signin=true&authuser=0&pageid=<number>&next=<the channel's Studio URL>&skip_identity_prompt=true` switches without asking. The number belongs to the channel: after you switch to it in YouTube, Chrome's history holds an address with `pageid=`. Leave `pageid` out for the channel of the Google account itself. `authuser` is the position of the Google account among those signed in to the profile, 0 for the first.
+
+The tab helper loads this address from version 1.1 on. With an older one the dashboard opens a new tab for such an account; reload the helper on `chrome://extensions` to reuse tabs again.
 
 From a terminal:
 
@@ -113,7 +127,7 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 
 - It does not know whether you are signed in. "Opened 2 h ago" means opened from here, not that the session is still valid.
 - In a profile without the tab helper it opens a new tab each time (see "Reuse open tabs").
-- Two accounts on the same service under the same identity share one session. Use a team or organization URL to land in the right one, where the service has such a URL.
+- Two accounts on the same service under the same identity share one session. Use a team or organization URL to land in the right one, where the service has such a URL, or an address that switches to it (see "Open through").
 
 ## Files
 
@@ -145,7 +159,7 @@ If the registry file is damaged, or is some other file, every command stops and 
 | Part | What it holds |
 |---|---|
 | `config.py` | Paths and the environment variables that override them |
-| `domain/` | The rules, as plain functions with no files, network or Chrome: what a valid account, tag, group or service is, the built-in services, the registry's shape and its upgrade from older versions, host names, how a site icon is chosen |
+| `domain/` | The rules, as plain functions with no files, network or Chrome: what a valid account, tag, group or service is, the built-in services, which of them a visited page belongs to, the registry's shape and its upgrade from older versions, host names, how a site icon is chosen |
 | `ports.py` | The interfaces the use cases need from outside: a registry store, a browser, a history reader, an icon source, an icon cache, the helper log |
 | `usecases/` | One function per thing the tool does (add an account, open it, import a file, suggest from history, reuse a tab). Each is given the interfaces it needs as arguments |
 | `adapters/` | The real things behind the interfaces: the JSON file with its lock, Chrome and its profiles, Chrome's History and Favicons files, the icon folder, `helper.json` |

@@ -25,6 +25,7 @@
  * @property {string} env
  * @property {string} profile   a Profile's dir; the profile itself may be gone
  * @property {string} url
+ * @property {string} via       the address a new tab starts at in place of url (one that switches to the account), or ''
  * @property {string} login
  * @property {string} notes
  * @property {string[]} groups  group ids; a group that was deleted may still be named
@@ -127,11 +128,13 @@
  */
 
 /**
- * One service an identity seems to use, from POST /api/discover.
+ * One service an identity seems to use, or one address of a service that has an account per address, from POST /api/discover.
  * @typedef {object} Suggestion
  * @property {string} profile
  * @property {string} service
+ * @property {string} label  which address of the service it is (a site, a channel), or ''
  * @property {string} url
+ * @property {string} via    the address such an account is opened through, or ''
  * @property {number} visits
  * @property {number} last_visit  Unix seconds
  */

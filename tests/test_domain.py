@@ -2,7 +2,8 @@ import json
 import unittest
 
 from accounts_dash.domain import hosts, icons, registry, validation
-from accounts_dash.domain.catalog import BUILTIN_SERVICES, all_services
+from accounts_dash.domain.catalog import BUILTIN_SERVICES, SWITCHERS, all_services, switcher
+from accounts_dash.domain.matching import ServiceIndex
 from accounts_dash.domain.errors import UserError
 
 from .fakes import FILLED, HOME, WORK, account, stored
@@ -30,6 +31,8 @@ class CleanAccount(unittest.TestCase):
             (account(url="https://"), "URL must start with http:// or https://."),
             (account(url="http://["), "URL must start with http:// or https://."),       # urlsplit raises on this one
             (account(url="--load-extension=/tmp/x"), "URL must start with http:// or https://."),
+            (account(via="--load-extension=/tmp/x"), "The address to open through must start with http:// or https://."),
+            (account(via="https://x.example/" + "y" * 2000), "via is longer than 2000 characters."),
             (account(groups="g1"), "groups must be a list of ids."),
             (account(tags="a,b"), "tags must be a list."),
         ]
@@ -46,6 +49,11 @@ class CleanAccount(unittest.TestCase):
                     "file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "data:text/html,x", "-x",
                     "--load-extension=/tmp/x", "--app=https://x.example/", None, 7, ["https://x.example/"], b"https://x.example/"):
             self.assertFalse(validation.is_web_url(url), url)
+
+    def test_the_address_to_open_through_is_optional(self):
+        switch = "https://www.youtube.com/channel_switcher?next=https%3A%2F%2Fstudio.youtube.com%2F"
+        self.assertEqual(validation.clean_account(account(), PROFILES)["via"], "")
+        self.assertEqual(validation.clean_account(account(via=f" {switch} "), PROFILES)["via"], switch)
 
     def test_keeps_known_groups_once_and_in_order(self):
         acc = validation.clean_account(account(groups=["b", "gone", "a", "b"]), PROFILES, {"a", "b"})
@@ -121,6 +129,8 @@ class Registry(unittest.TestCase):
             ({"accounts": [{"id": "x"}]}, "Account 1 has no text for “service”."),
             ({"accounts": [stored(profile=["Default"])]}, "Account 1 has no text for “profile”."),
             ({"accounts": [stored(notes=5)]}, "Account 1 has no text for “notes”."),
+            ({"accounts": [stored(via="file:///etc/passwd")]},
+             "Account 1 is opened through an address that does not start with http:// or https://."),
             ({"accounts": [stored(tags="billing")]}, "Account 1 has something other than a list of text for “tags”."),
             ({"accounts": [stored(groups=[1])]}, "Account 1 has something other than a list of text for “groups”."),
             ({"accounts": [stored(open_count="3")]}, "Account 1 has something other than a whole number for “open_count”."),
@@ -158,6 +168,23 @@ class Hosts(unittest.TestCase):
         for bad in (None, "", "nonsense", "http://[bad", "https://exa_mple.com/", "https://../x"):
             self.assertEqual(hosts.url_host(bad), "", bad)
 
+    def test_the_host_and_the_path_of_an_address_as_chrome_stores_it(self):
+        for url, page in [("https://GitHub.com:8443/Org/repo?tab=a/b#L1", ("github.com", "Org/repo")),
+                          ("https://github.com/", ("github.com", "")), ("https://github.com", ("github.com", "")),
+                          ("https://a.example/x/#/y?z", ("a.example", "x/")), ("https://a.example/x#y?z/w", ("a.example", "x"))]:
+            self.assertEqual(hosts.https_page(url), page, url)
+            self.assertEqual(hosts.https_host(url), page[0], url)
+
+    def test_a_page_under_an_address(self):
+        base = "https://acme.atlassian.net/wiki"
+        for url in (base, base + "/", base + "/spaces/ENG?x=1#y", "http://ACME.atlassian.net:443//wiki/x"):
+            self.assertTrue(hosts.is_under(url, base), url)
+        for url in ("https://acme.atlassian.net/", "https://acme.atlassian.net/wikis", "https://acme.atlassian.net/jira/wiki",
+                    "https://other.atlassian.net/wiki", "https://acme.atlassian.net/Wiki", "nonsense", "", "http://["):
+            self.assertFalse(hosts.is_under(url, base), url)
+        self.assertTrue(hosts.is_under("https://a.example/x", "https://a.example/"))
+        self.assertFalse(hosts.is_under("nonsense", "nonsense"))
+
     def test_a_host_name_can_never_be_a_path(self):
         for bad in ("../../etc/passwd", "a/b", "a..b", ".a", "a.", "A.com", "", "x" * 254):
             self.assertFalse(hosts.is_host(bad), bad)
@@ -175,14 +202,73 @@ class Catalog(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertTrue(all(u.startswith("https://") and hosts.url_host(u) for _n, u, _h in BUILTIN_SERVICES))
 
+    def test_a_channel_is_opened_through_the_list_of_channels(self):
+        # Studio refuses a channel's address while another channel of the sign-in is in use.
+        channel = "https://studio.youtube.com/channel/UC" + "a" * 22
+        self.assertEqual(switcher("YouTube Studio", channel),
+                         "https://www.youtube.com/channel_switcher?next=https%3A%2F%2Fstudio.youtube.com%2Fchannel%2FUC" + "a" * 22)
+        self.assertEqual(switcher("GitHub", "https://github.com/acme"), "")
+        self.assertLessEqual(set(SWITCHERS), {name for name, _u, _h in BUILTIN_SERVICES})
+
+
+class Matching(unittest.TestCase):
+    SERVICES = [
+        ("One", "", ["a.example", ".s.example", ""]),
+        ("Two", "", ["a.example", ".s.example/docs", "a.example/team/([a-z]+)", "b.example/x/y"]),
+        ("Three", "", ["a.example/team/([a-z]+)/board/(\\d+)", "a.example/team/([a-z]+)", "t.s.example", ".s.example/docs"]),
+    ]
+
+    def test_the_longest_path_that_fits_wins_then_the_service_listed_first(self):
+        index = ServiceIndex(self.SERVICES)
+        for page, match in [
+            (("a.example", ""), ("One", "", "")),                                       # a built-in keeps its host
+            (("a.example", "other/page"), ("One", "", "")),
+            (("a.example", "team/red/list"), ("Two", "https://a.example/team/red", "red")),
+            (("a.example", "team/red/board/7/card/1"), ("Three", "https://a.example/team/red/board/7", "red 7")),
+            (("a.example", "team/red/board/x"), ("Two", "https://a.example/team/red", "red")),
+            (("a.example", "team/RED"), ("One", "", "")),                               # the whole part must match
+            (("a.example", "x/team/red"), ("One", "", "")),                             # and from the start of the path
+            (("b.example", "x/y/z"), ("Two", "https://b.example/x/y", "")),
+            (("b.example", "x"), None), (("b.example", ""), None),
+            (("u.s.example", "docs/a"), ("Two", "https://u.s.example/docs", "u")),
+            (("u.s.example", "//docs//a"), ("Two", "https://u.s.example/docs", "u")),
+            (("v.u.s.example", "docs"), ("Two", "https://v.u.s.example/docs", "v.u")),
+            (("u.s.example", "doc"), ("One", "", "")),
+            (("t.s.example", "docs/a"), ("Three", "", "")),                             # an exact host before an ending
+            (("s.example", "docs"), None), (("elsewhere.example", "docs"), None),
+        ]:
+            self.assertEqual(index.match(*page), match, page)
+        self.assertEqual(index.match("a.example"), ("One", "", ""))
+
+    def test_the_built_in_entries_are_hosts_and_patterns_that_can_be_read(self):
+        index = ServiceIndex(BUILTIN_SERVICES)
+        for _name, _url, entries in BUILTIN_SERVICES:
+            for entry in entries:
+                self.assertTrue(hosts.is_host(entry.partition("/")[0].lstrip(".")), entry)
+        channel = "UC" + "x" * 20 + "-_"
+        for page, match in [
+            (("studio.youtube.com", f"channel/{channel}/videos"), ("YouTube Studio", f"https://studio.youtube.com/channel/{channel}", channel)),
+            (("studio.youtube.com", "channel/UC"), ("YouTube Studio", "", "")),
+            (("studio.youtube.com", f"channel/{channel}x"), ("YouTube Studio", "", "")),
+            (("www.youtube.com", f"channel/{channel}"), ("YouTube", "", "")),
+            (("acme.atlassian.net", "wiki/spaces"), ("Confluence", "https://acme.atlassian.net/wiki", "acme")),
+            (("acme.atlassian.net", "browse/A-1"), ("Atlassian", "", "")),
+            (("home.atlassian.com", "wiki"), ("Atlassian", "", "")),
+            (("eu.console.aws.amazon.com", "s3"), ("AWS", "", "")), (("bitbucket.org", "a/b"), ("Bitbucket", "", "")),
+        ]:
+            self.assertEqual(index.match(*page), match, page)
+
 
 class Icons(unittest.TestCase):
     PNG = icons.PNG_MAGIC
 
     def test_targets(self):
-        targets = icons.icon_targets([("AWS", "https://console.aws.amazon.com/", ["console.aws.amazon.com", ".console.aws.amazon.com"])],
+        targets = icons.icon_targets([("AWS", "https://console.aws.amazon.com/", ["console.aws.amazon.com", ".console.aws.amazon.com"]),
+                                      # A host the service has only a path of is not where its icon comes from.
+                                      ("Docs", "https://docs.example/", [".shared.example/docs", "shared.example/docs/(x)", "d.example"])],
                                      [{"url": "https://wiki.example.com/x"}, {"url": "nonsense"}])
-        self.assertEqual(targets, {"console.aws.amazon.com": {".console.aws.amazon.com"}, "wiki.example.com": set()})
+        self.assertEqual(targets, {"console.aws.amazon.com": {".console.aws.amazon.com"}, "docs.example": {"d.example"},
+                                   "wiki.example.com": set()})
 
     def test_a_direct_match_beats_a_more_used_alias(self):
         votes = icons.IconVotes({"a.example": {"b.example", ".c.example"}})

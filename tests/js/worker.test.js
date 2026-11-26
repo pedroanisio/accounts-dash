@@ -55,7 +55,7 @@ function helper({ tabs = [], status = 200, answer = { app: 'accounts-dash', url:
   };
 }
 
-const ASKED = 'fetch http://127.0.0.1:8377/api/go/ab12?t=ticket%2F1 {"headers":{"X-Accounts-Dash-Helper":"1"},"cache":"no-store"}';
+const ASKED = 'fetch http://127.0.0.1:8377/api/go/ab12?t=ticket%2F1&v=2 {"headers":{"X-Accounts-Dash-Helper":"1"},"cache":"no-store"}';
 const tab = (/** @type {object} */ fields) => ({ id: 1, windowId: 10, url: 'https://github.com/acme', incognito: false, lastAccessed: 100, ...fields });
 
 test('a tab on the account’s own address counts for more than one on the same site', () => {
@@ -125,6 +125,16 @@ test('when the dashboard asks for an exact tab, a tab elsewhere on the site does
   assert.deepEqual(calls, [ASKED, 'tabs.update 7 {"url":"https://github.com/acme"}']);
 });
 
+test('an account that is opened through another address starts there, and its own address is what tabs are compared with', async () => {
+  const answer = { app: 'accounts-dash', url: 'https://site.example/four', start: 'https://id.example/switch?to=4', strict: true };
+  const fresh = helper({ tabs: [tab({ id: 2, url: 'https://id.example/switch?to=4' }), tab({ id: 3, url: 'https://site.example/five' })], answer });
+  await fresh.handle({ tabId: 7, frameId: 0, url: GO });
+  assert.deepEqual(fresh.calls, [ASKED, 'tabs.update 7 {"url":"https://id.example/switch?to=4"}']);
+  const open = helper({ tabs: [tab({ id: 3, windowId: 30, url: 'https://site.example/four/videos' })], answer });
+  await open.handle({ tabId: 7, frameId: 0, url: GO });
+  assert.deepEqual(open.calls, [ASKED, 'tabs.update 3 {"active":true}', 'windows.update 30 {"focused":true}', 'tabs.remove 7']);
+});
+
 test('when the dashboard gave up waiting, the empty tab is closed', async () => {
   const { calls, handle } = helper({ tabs: [tab({})], status: 409 });
   await handle({ tabId: 7, frameId: 0, url: GO });
@@ -138,6 +148,7 @@ test('an answer that is not the dashboard’s, or names no web address, changes 
     [200, { app: 'accounts-dash' }],
     [200, { app: 'accounts-dash', url: 'javascript:alert(1)' }],
     [200, { app: 'accounts-dash', url: 'file:///etc/passwd' }],
+    [200, { app: 'accounts-dash', url: 'https://github.com/acme', start: 'javascript:alert(1)' }],
   ])) {
     const { calls, handle } = helper({ tabs: [tab({})], status, answer });
     await handle({ tabId: 7, frameId: 0, url: GO });
