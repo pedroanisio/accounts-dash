@@ -1,5 +1,6 @@
 """The HTTP layer, over a real socket on a free port, with in-memory stand-ins behind it."""
 import contextlib
+import dataclasses
 import http.client
 import io
 import json
@@ -10,10 +11,11 @@ import unittest
 from pathlib import Path
 
 from accounts_dash.config import base_url
-from accounts_dash.server.api import Context
+from accounts_dash.server.api import SESSION_COOKIE, Context
 from accounts_dash.server.router import Response, Router
 from accounts_dash.server.transport import CSP, DashServer
 from accounts_dash.usecases.icons import SiteIcons
+from accounts_dash.usecases.remote_access import MAX_WRONG, RemoteAccess
 from accounts_dash.usecases.tab_reuse import TabReuse
 
 from .fakes import (FakeBrowser, FakeHistory, FakeIconSource, MemoryHelperLog, MemoryIconCache, MemoryStore, account)
@@ -282,6 +284,151 @@ class WhoMayAsk(ServerCase):
             self.addCleanup(conn.close)
             status = self.ask("POST", "/api/accounts", {"accounts": [account()]}, headers={"Origin": origin}, conn=conn)[0]
             self.assertEqual(status, expected, origin)
+
+
+TUNNEL = "some-words.trycloudflare.com"
+CLOUDFLARE = {"Host": TUNNEL, "Cf-Ray": "8f1e2d3c4b5a6978-GRU", "Cf-Connecting-Ip": "203.0.113.7",
+              "X-Forwarded-For": "203.0.113.7", "X-Forwarded-Proto": "https"}       # what cloudflared adds
+
+
+class TunnelCase(ServerCase):
+    """The same server, asked as cloudflared asks it: from this machine, naming the tunnel's host."""
+
+    def setUp(self):
+        super().setUp()
+        web = self.server.context.web_dir
+        (web / "enter.html").write_text("<!doctype html><title>Accounts: sign in</title>")
+        (web / "enter.js").write_text("'use strict';")
+        (web / "enter.css").write_text("body { margin: 0; }")
+        (web / "style.css").write_text("body { margin: 0; }")
+        (web / "icon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+        self.remote = RemoteAccess()
+        self.server.context = dataclasses.replace(self.server.context, remote=self.remote)
+        self.remote.publish(TUNNEL)
+        self.session = ""
+
+    def far(self, method, path, body=None, headers=None, session=None):
+        """Ask through the tunnel, as a browser on its page would → (status, body, response)."""
+        sent = dict(CLOUDFLARE)
+        if method != "GET":
+            sent["Origin"] = f"https://{TUNNEL}"
+        session = self.session if session is None else session
+        if session:
+            sent["Cookie"] = f"theme=dark; {SESSION_COOKIE}={session}"
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)    # a refusal closes the connection
+        self.addCleanup(conn.close)
+        return self.ask(method, path, body, dict(sent, **(headers or {})), conn)
+
+    def sign_in(self):
+        status, body, response = self.far("POST", "/api/enter", {"key": self.remote.key})
+        self.assertEqual((status, body), (200, {}))
+        cookie = response.getheader("Set-Cookie")
+        self.session = cookie.split(";")[0].partition("=")[2]
+        return cookie
+
+
+class WithoutATunnel(ServerCase):
+    def test_what_a_proxy_passed_on_is_refused(self):
+        here = f"127.0.0.1:{self.port}"
+        for headers in (CLOUDFLARE, dict(CLOUDFLARE, Host=here), {"Host": here, "X-Forwarded-For": "203.0.113.7"},
+                        {"Host": here, "Cf-Ray": "1"}, {"Host": here, "Forwarded": "for=203.0.113.7"}):
+            for path in ("/api/ping", "/", "/enter", "/api/state"):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                self.addCleanup(conn.close)
+                status, body, _ = self.ask("GET", path, headers=headers, conn=conn)
+                self.assertEqual((status, body), (403, {"error": "Forbidden."}), (headers, path))
+
+    def test_there_is_nothing_to_sign_in_to(self):
+        self.assertEqual(self.ask("POST", "/api/enter", {"key": "x"})[:2], (404, {"error": "Not found."}))
+
+
+class ThroughTheTunnel(TunnelCase):
+    def test_nothing_of_the_dashboard_is_answered_before_sign_in(self):
+        self.add()
+        for method, path in [("GET", "/api/state"), ("GET", "/api/ping"), ("GET", "/api/export"), ("GET", "/app.js"),
+                             ("GET", "/js/logic.js"), ("GET", "/style.css"), ("GET", "/api/icon/github.com"),
+                             ("GET", "/nothing"), ("POST", "/api/accounts"), ("POST", "/api/open-profile"),
+                             ("DELETE", "/api/accounts/x")]:
+            status, body, _ = self.far(method, path, {} if method == "POST" else None)
+            self.assertEqual((status, body), (401, {"error": "Sign in again, with the link the server printed when it started."}),
+                             (method, path))
+        for session in ("x", self.remote.key, "ça"):
+            self.assertEqual(self.far("GET", "/api/state", session=session)[0], 401, session)
+        self.assertEqual(self.browser.launched, [])
+        self.assertEqual(len(self.store.data["accounts"]), 1)
+
+    def test_the_dashboards_address_leads_to_the_sign_in_page(self):
+        status, _, response = self.far("GET", "/")
+        self.assertEqual((status, response.getheader("Location")), (303, "/enter"))
+        for path, ctype in [("/enter", "text/html; charset=utf-8"), ("/enter.js", "text/javascript; charset=utf-8"),
+                            ("/enter.css", "text/css; charset=utf-8"), ("/icon.svg", "image/svg+xml")]:
+            status, _, response = self.far("GET", path)
+            self.assertEqual((status, response.getheader("Content-Type")), (200, ctype), path)
+            self.assertEqual(response.getheader("Content-Security-Policy"), CSP)
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+
+    def test_the_key_signs_in_and_the_session_is_kept_from_scripts_and_from_other_sites(self):
+        cookie = self.sign_in()
+        self.assertEqual(cookie, f"{SESSION_COOKIE}={self.session}; Path=/; Secure; HttpOnly; SameSite=Strict")
+        self.assertTrue(SESSION_COOKIE.startswith("__Host-"))
+        self.assertNotIn(self.remote.key, cookie)
+        self.assertEqual(self.far("GET", "/")[0], 200)
+        self.assertEqual(self.far("GET", "/api/ping")[:2], (200, {"app": "accounts-dash"}))
+        status, body, _ = self.far("POST", "/api/accounts", {"accounts": [account()]})
+        self.assertEqual((status, len(self.store.data["accounts"])), (201, 1), body)
+        self.assertNotIn(self.remote.key, self.stderr.getvalue())       # the log has the requests, not the key
+        self.assertNotIn(self.session, self.stderr.getvalue())
+
+    def test_a_wrong_key_is_refused_and_a_few_of_them_close_sign_in(self):
+        for key in ("guess", "", None, 5):
+            self.remote = RemoteAccess()
+            self.remote.publish(TUNNEL)
+            self.server.context = dataclasses.replace(self.server.context, remote=self.remote)
+            status, body, response = self.far("POST", "/api/enter", {"key": key})
+            self.assertEqual((status, body, response.getheader("Set-Cookie")), (400, {"error": "That is not the key."}, None))
+        for _ in range(MAX_WRONG - 1):
+            self.far("POST", "/api/enter", {"key": "guess"})
+        status, body, response = self.far("POST", "/api/enter", {"key": self.remote.key})
+        self.assertEqual((status, body, response.getheader("Set-Cookie")),
+                         (409, {"error": "Too many wrong keys. Try again in a minute."}, None))
+        self.assertEqual(self.far("POST", "/api/enter", {"key": "x" * 5000})[0], 400)      # and no long body is read
+
+    def test_a_change_must_come_from_the_dashboards_own_page(self):
+        self.sign_in()
+        send = {"accounts": [account()]}
+        for headers in ({"Origin": "https://evil.example"}, {"Origin": f"http://{TUNNEL}"},
+                        {"Origin": f"http://127.0.0.1:{self.port}"}, {"Origin": "null"}, {"X-Accounts-Dash": "0"}):
+            self.assertEqual(self.far("POST", "/api/accounts", send, headers=headers)[0], 403, headers)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(conn.close)
+        no_origin = dict(CLOUDFLARE, Cookie=f"{SESSION_COOKIE}={self.session}")
+        self.assertEqual(self.ask("POST", "/api/accounts", send, no_origin, conn)[0], 403)
+        self.assertEqual(self.far("POST", "/api/enter", {"key": self.remote.key}, headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.store.data["accounts"], [])
+
+    def test_another_host_is_not_the_tunnel(self):
+        self.sign_in()
+        for host in ("other-words.trycloudflare.com", f"{TUNNEL}:443", f"127.0.0.1:{self.port}", f"localhost:{self.port}", "evil.example"):
+            self.assertEqual(self.far("GET", "/api/ping", headers={"Host": host})[0], 403, host)
+        self.assertEqual(self.far("GET", "/api/ping", headers={"Host": TUNNEL.upper()})[0], 200)
+
+    def test_the_tab_helpers_addresses_are_for_this_computer_only(self):
+        self.sign_in()
+        acc = self.add(url="https://github.com/")
+        link = self.server.context.reuse_link(self.store.data["accounts"][0], self.store.data["accounts"])
+        ticket = link.partition("?t=")[2]
+        mark = {"X-Accounts-Dash-Helper": "1"}
+        for path in (f"/accounts-dash/go/{acc['id']}?t={ticket}", f"/api/go/{acc['id']}?t={ticket}&v=3",
+                     f"/api/go-outcome/{acc['id']}?t={ticket}&outcome=switched"):
+            self.assertEqual(self.far("GET", path, headers=mark)[0], 403, path)
+        self.assertEqual(self.ask("GET", f"/accounts-dash/go/{acc['id']}?t={ticket}", headers=mark)[0], 204)   # from here: answered
+
+    def test_on_this_computer_nothing_changed(self):
+        self.assertEqual(self.ask("GET", "/api/ping")[:2], (200, {"app": "accounts-dash"}))
+        self.assertEqual(self.ask("GET", "/")[0], 200)
+        self.add()
+        self.assertEqual(self.ask("POST", "/api/accounts", {"accounts": [account()]},
+                                  headers={"Origin": f"https://{TUNNEL}"})[0], 403)      # the tunnel's page, without the tunnel
 
 
 class AnswerAfterTheWork(ServerCase):

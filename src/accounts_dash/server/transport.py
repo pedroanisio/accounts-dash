@@ -12,17 +12,21 @@ import sys
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Optional, Sequence
 
 from ..domain.errors import Conflict, NotFound, UserError
-from .api import Context, router
+from .api import LOCAL_ONLY, OPEN_TO_ALL, SESSION_COOKIE, Context, router
 from .router import BODY_LIMIT, Request, Response
 
 HELPER_HEADER = "X-Accounts-Dash-Helper"
+# A request that was passed on by Cloudflare, or by any other proxy, carries at least one of these.
+FORWARDED = ("Cf-Connecting-Ip", "Cf-Ray", "Cdn-Loop", "X-Forwarded-For", "X-Forwarded-Proto", "Forwarded")
+FORBIDDEN = Response(403, {"error": "Forbidden."})
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
 
 
 class DashServer(ThreadingHTTPServer):
-    """Listens on this machine only."""
+    """Listens on this machine only. A tunnel, when there is one, connects from this machine too."""
     context: Context
 
     def __init__(self, port: int) -> None:
@@ -37,6 +41,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "accounts-dash"
     protocol_version = "HTTP/1.1"
     server: DashServer
+    through_tunnel = False      # about the request being answered
 
     def log_message(self, fmt, *args):
         if self.command != "GET":
@@ -56,24 +61,57 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method: str) -> None:
         split = urllib.parse.urlsplit(self.path)
-        if not self._allowed(write=method != "GET"):
-            self.close_connection = True
-            return self._send(Response(403, {"error": "Forbidden."}))
+        refusal = self._refusal(method, split.path)
+        if refusal:
+            self.close_connection = True        # whatever the request carries is not read
+            return self._send(refusal)
         self._send(self._answer(method, split.path, dict(urllib.parse.parse_qsl(split.query))))
 
-    def _allowed(self, write: bool) -> bool:
-        # Host check stops DNS rebinding; the custom header and Origin check
-        # stop other websites from driving the launcher.
+    def _refusal(self, method: str, path: str) -> Optional[Response]:
+        """→ what to answer instead of doing what was asked, or None when the request may go on."""
+        write = method != "GET"
         port = self.server.port
-        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        remote = self.server.context.remote
+        host = (self.headers.get("Host") or "").lower()
+        # Every connection comes from this machine, the tunnel's too. A request is the tunnel's when
+        # it names the tunnel's host or was passed on by a proxy, and then it is never taken for one
+        # that was made on this machine, whatever host it names.
+        self.through_tunnel = bool(remote and remote.host and host == remote.host) or any(
+            name in self.headers for name in FORWARDED)
+        if not self.through_tunnel:
+            # Host check stops DNS rebinding; the custom header and Origin check
+            # stop other websites from driving the launcher.
+            if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+                return FORBIDDEN
+            return None if self._may_change(write, (f"http://127.0.0.1:{port}", f"http://localhost:{port}")) else FORBIDDEN
+
+        if remote is None or not remote.host or host != remote.host:    # no tunnel was asked for, or this is not it
+            return FORBIDDEN
+        # A browser names the page's site in every request that changes something; here it must be this one.
+        if not self._may_change(write, (f"https://{remote.host}",), named=True) or path.startswith(LOCAL_ONLY):
+            return FORBIDDEN
+        if (method, path) in OPEN_TO_ALL or remote.allows(self._cookie(SESSION_COOKIE)):
+            return None
+        if method == "GET" and path == "/":
+            return Response(303, headers=[("Location", "/enter")])
+        return Response(401, {"error": "Sign in again, with the link the server printed when it started."})
+
+    def _may_change(self, write: bool, origins: Sequence[str], named: bool = False) -> bool:
+        """Whether a request that changes something comes from the dashboard's own page.
+        `named`: a request that does not say which site's page made it is refused as well."""
+        if not write:
+            return True
+        if self.headers.get("X-Accounts-Dash") != "1":
             return False
-        if write:
-            if self.headers.get("X-Accounts-Dash") != "1":
-                return False
-            origin = self.headers.get("Origin")
-            if origin and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
-                return False
-        return True
+        origin = self.headers.get("Origin")
+        return origin in origins if origin or named else True
+
+    def _cookie(self, wanted: str) -> str:
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == wanted:
+                return value
+        return ""
 
     def _answer(self, method: str, path: str, query: dict) -> Response:
         try:
@@ -89,7 +127,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 body = self._json(length, route.body_limit)
             result = route.handler(self.server.context, Request(
-                method, path, params, query, body, helper=self.headers.get(HELPER_HEADER) == "1"))
+                method, path, params, query, body,
+                helper=self.headers.get(HELPER_HEADER) == "1" and not self.through_tunnel))
             return result if isinstance(result, Response) else Response(route.status, result)
         except NotFound as exc:
             return Response(404, {"error": str(exc)})

@@ -15,6 +15,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
@@ -26,8 +28,8 @@ from accounts_dash.domain.errors import UserError
 from accounts_dash.usecases import accounts, groups, identities, transfer
 from accounts_dash.usecases.icons import SiteIcons
 
-from .fakes import (FILLED, FakeBrowser, FakeHistory, FakeIconSource, MemoryHelperLog, MemoryIconCache, MemoryStore,
-                    account, stored)
+from .fakes import (CLOUDFLARED_FAILS, FILLED, TUNNEL_HOST, FakeBrowser, FakeHistory, FakeIconSource, MemoryHelperLog,
+                    MemoryIconCache, MemoryStore, account, fake_cloudflared, stored)
 
 
 def free_port():
@@ -458,6 +460,67 @@ class Launcher(unittest.TestCase):
         self.assertFalse(pidfile.exists())
         self.assertFalse(cli.server_running(int(port)))
         self.assertEqual(self.run_tool("stop", "--port", port).stdout, "The server is not running.\n")
+
+    def test_serve_with_a_tunnel_prints_the_link_that_signs_in(self):
+        port = str(free_port())
+        program = fake_cloudflared(self.dir)
+        server = subprocess.Popen([*self.command, "serve", "--tunnel", "--port", port],
+                                  env=dict(self.env, ACCOUNTS_DASH_CLOUDFLARED=str(program)), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        said = [server.stdout.readline() for _ in range(4)]
+        self.assertEqual(said[:3], [f"accounts-dash on http://127.0.0.1:{port}  (registry: {self.registry})\n",
+                                    f"Also on https://{TUNNEL_HOST}, through a Cloudflare tunnel, until this server stops.\n",
+                                    "Whoever has this link can use the dashboard, so send it only to yourself:\n"])
+        self.assertRegex(said[3], rf"^  https://{TUNNEL_HOST}/enter#key=[A-Za-z0-9_-]{{32}}\n$")
+        self.assertEqual(json.loads(Path(f"{program}.args").read_text())[-1], f"http://127.0.0.1:{port}")
+        tunnel_pid = self.child_of(server.pid)
+
+        def far(path, key=None, cookie=None):
+            """What cloudflared would pass on to the server → (status, the session it was given)."""
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}", data=json.dumps({"key": key}).encode() if key else None,
+                headers={"Host": TUNNEL_HOST, "Cf-Ray": "1", "X-Accounts-Dash": "1", "Origin": f"https://{TUNNEL_HOST}",
+                         "Cookie": cookie or ""})
+            try:
+                with urllib.request.urlopen(request, timeout=5) as answer:
+                    return answer.status, (answer.headers.get("Set-Cookie") or "").split(";")[0]
+            except urllib.error.HTTPError as refused:
+                with refused:
+                    return refused.code, ""
+
+        self.assertEqual(far("/api/state"), (401, ""))
+        self.assertEqual(far("/api/enter", key="guess"), (400, ""))
+        status, session = far("/api/enter", key=said[3].strip().partition("#key=")[2])
+        self.assertEqual(status, 200)
+        self.assertEqual(far("/api/state", cookie=session), (200, ""))
+        self.assertTrue(cli.server_running(int(port)))              # and from this computer as before
+
+        self.assertEqual(self.run_tool("stop", "--port", port).stdout, "Server stopped.\n")
+        self.assertEqual(server.wait(timeout=10), 0)
+        self.assertTrue(wait_until(lambda: not Path(f"/proc/{tunnel_pid}").exists()))     # the tunnel ends with the server
+
+    def child_of(self, pid):
+        """The one process this process started."""
+        children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+        self.assertEqual(len(children), 1, children)
+        return children[0]
+
+    def test_serve_with_a_tunnel_that_cannot_be_made_stops_with_the_reason(self):
+        for program, reason in [(self.dir / "nothing-here", "was not found. A tunnel needs Cloudflare's cloudflared"),
+                                (fake_cloudflared(self.dir, says=CLOUDFLARED_FAILS, stays=False),
+                                 "cloudflared gave no address for the tunnel. Its last lines: ")]:
+            port = str(free_port())
+            done = subprocess.run([*self.command, "serve", "--tunnel", "--port", port], capture_output=True, text=True,
+                                  env=dict(self.env, ACCOUNTS_DASH_CLOUDFLARED=str(program)), timeout=30)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(reason, done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+            self.assertNotIn("#key=", done.stdout + done.stderr)
+            self.assertFalse((self.state / f"server-{port}.pid").exists())
+            self.assertFalse(cli.server_running(int(port)))
 
     def test_ui_starts_the_server_once_and_leaves_it_running(self):
         port = str(free_port())

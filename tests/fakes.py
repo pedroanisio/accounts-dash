@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import sys
 
 from accounts_dash.domain.errors import UserError
 from accounts_dash.domain.registry import new_registry, upgrade
@@ -127,3 +128,34 @@ FILLED = {"label": "", "project": "", "env": "", "via": "", "switch_to": "", "lo
 
 def account(service="GitHub", profile="Default", url="https://github.com/", **more):
     return {"service": service, "profile": profile, "url": url, **more}
+
+
+# What cloudflared prints when Cloudflare gave it an address, and when it did not.
+TUNNEL_HOST = "seasonal-deck-organisms-sf.trycloudflare.com"
+CLOUDFLARED_SAYS = [
+    "2026-11-26T22:10:00Z INF Thank you for trying Cloudflare Tunnel. Doing so, without a Cloudflare account, is a quick way to experiment",
+    "2026-11-26T22:10:00Z INF Requesting new quick Tunnel on trycloudflare.com...",
+    "2026-11-26T22:10:02Z INF +--------------------------------------------------------------------------------------------+",
+    "2026-11-26T22:10:02Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |",
+    f"2026-11-26T22:10:02Z INF |  https://{TUNNEL_HOST}                                      |",
+    "2026-11-26T22:10:02Z INF +--------------------------------------------------------------------------------------------+",
+    "2026-11-26T22:10:02Z INF Registered tunnel connection connIndex=0",
+]
+CLOUDFLARED_FAILS = [
+    "2026-11-26T22:10:00Z INF Requesting new quick Tunnel on trycloudflare.com...",
+    'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: lookup api.trycloudflare.com: no such host',
+]
+
+
+def fake_cloudflared(folder, says=CLOUDFLARED_SAYS, stays=True):
+    """A program to run in place of cloudflared → its path. It writes what it was started with to
+    <its path>.args and prints these lines; then it waits to be stopped, or ends at once."""
+    path = folder / "cloudflared"
+    path.write_text(f"#!{sys.executable}\n"
+                    "import json, sys, time\n"
+                    f"open({str(path) + '.args'!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+                    f"for line in {list(says)!r}:\n"
+                    "    print(line, file=sys.stderr, flush=True)\n"
+                    + ("time.sleep(60)\n" if stays else "sys.exit(1)\n"))
+    path.chmod(0o700)
+    return path

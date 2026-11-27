@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Accounts: sign in</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/enter.css">
+</head>
+<body>
+<main>
+  <h1>Accounts</h1>
+  <p id="status" role="status">Signing in…</p>
+  <form id="form" hidden>
+    <label for="key">Key</label>
+    <input id="key" name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+    <small>The part after “#key=” of the link the server printed when it started.</small>
+    <button type="submit">Sign in</button>
+  </form>
+  <noscript><p>This page needs JavaScript to sign in.</p></noscript>
+</main>
+<script type="module" src="/enter.js"></script>
+</body>
+</html>

@@ -25,6 +25,7 @@ class Settings:
     dry_run: bool               # print the browser command instead of running it
     chrome_command: Optional[str]
     chrome_dir: Optional[str]
+    tunnel_command: Optional[str] = None    # the cloudflared to run, when it is not the one on the PATH
 
     @property
     def web_dir(self) -> Path:
@@ -64,4 +65,5 @@ def load_settings(environ: Optional[Mapping[str, str]] = None, home: Optional[Pa
         dry_run=env.get("ACCOUNTS_DASH_DRY_RUN") == "1",
         chrome_command=env.get("ACCOUNTS_DASH_CHROME") or None,
         chrome_dir=env.get("ACCOUNTS_DASH_CHROME_DIR") or None,
+        tunnel_command=env.get("ACCOUNTS_DASH_CLOUDFLARED") or None,
     )

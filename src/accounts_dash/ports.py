@@ -88,3 +88,13 @@ class HelperLog(Protocol):
     def seen(self) -> dict[str, bool]: ...
 
     def note(self, profile: str, present: bool) -> None: ...
+
+
+class Tunnel(Protocol):
+    """A public address for the dashboard, for as long as the server runs."""
+
+    def start(self, port: int) -> str:
+        """→ the host name that now reaches the dashboard on this port. Raises UserError when there is none."""
+        ...
+
+    def stop(self) -> None: ...

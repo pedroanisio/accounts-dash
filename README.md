@@ -2,7 +2,7 @@
 
 A local dashboard that shows which Google identity owns which service account, and opens each account in the Chrome profile signed in as that identity.
 
-This is a proof of concept. It uses the Chrome profiles you already have: one profile per Google identity, each with its own sessions. Nothing is installed in Chrome and nothing leaves the machine.
+This is a proof of concept. It uses the Chrome profiles you already have: one profile per Google identity, each with its own sessions. Nothing is installed in Chrome, and nothing leaves the machine unless you ask for a tunnel (see "Reach it from another device").
 
 ## Run it
 
@@ -10,6 +10,7 @@ This is a proof of concept. It uses the Chrome profiles you already have: one pr
 ./accounts-dash          # start the server if needed and open the dashboard window
 ./accounts-dash stop     # stop the background server
 ./accounts-dash serve    # run the server in this terminal instead of in the background
+./accounts-dash serve --tunnel   # the same, and reachable from other devices; see "Reach it from another device"
 ```
 
 The dashboard is at http://127.0.0.1:8377/. `--port 9000`, before or after the command, uses another port; give `stop` the same one. It needs Linux, Python 3.9 or later and Chrome, nothing else. Chrome can be the usual install or the Flatpak, and Chromium works too. There is nothing to install: `./accounts-dash` runs the code in `src/` from this folder.
@@ -142,6 +143,42 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 ./accounts-dash import backup.json --replace   # remove what is here first
 ```
 
+## Reach it from another device
+
+`serve --tunnel` also gives the dashboard a public https address, through a [Cloudflare quick tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/). It needs Cloudflare's [`cloudflared`](https://github.com/cloudflare/cloudflared) on this computer, and no Cloudflare account. It is off unless you ask for it.
+
+```sh
+./accounts-dash stop              # the background server, if it is running: one server per port
+./accounts-dash serve --tunnel
+```
+
+```
+accounts-dash on http://127.0.0.1:8377  (registry: /home/you/.config/accounts-dash/accounts.json)
+Also on https://<some-words>.trycloudflare.com, through a Cloudflare tunnel, until this server stops.
+Whoever has this link can use the dashboard, so send it only to yourself:
+  https://<some-words>.trycloudflare.com/enter#key=<key>
+```
+
+Open the link on the other device. It signs that browser in and shows the dashboard. Ctrl+C, or `./accounts-dash stop` from another terminal, stops the server and `cloudflared` with it. The address and the key are new each time the server starts, and neither is written to a file.
+
+What to know before using it:
+
+- **The link is the password.** Whoever has it can read and change the registry (services, identities, addresses, sign-in names, notes) and open accounts, until the server stops. The registry holds no passwords and no sessions.
+- **Accounts open on this computer.** A click on a card from the other device opens the account in Chrome here, in its profile, not on that device. The other device is a remote control.
+- **Cloudflare carries the traffic.** The connection is encrypted from the browser to Cloudflare and from Cloudflare to `cloudflared`, and Cloudflare can read it in between. The key is the part of the link after `#`, which a browser does not send, so the key travels only in the request that signs a browser in.
+- **Quick tunnels are meant for trying things out.** Cloudflare gives them no promise of staying up, and answers 429 beyond 200 requests at a time. For an address that stays, set up a named tunnel in `cloudflared` yourself; `--tunnel` does not do that.
+
+How a request through the tunnel is treated:
+
+- Without a session, only the sign-in page answers. The dashboard's address leads to it, and it asks for the key when the link did not carry one. A session lasts until the server stops, and is kept in a cookie that scripts cannot read and that is sent to this address only, over https.
+- Five wrong keys in a row close sign-in for a minute. The key has 192 random bits. At most 16 browsers are signed in at once; one more signs the oldest out.
+- A request that changes something must come from the dashboard's own page at the tunnel's address.
+- The tab helper's addresses do not answer through the tunnel. The helper talks to the dashboard on this computer only.
+- A request that a proxy passed on is never taken for one made on this computer. So when the server runs without `--tunnel`, a tunnel or proxy that someone else points at its port gets "Forbidden" for everything.
+- Requests made on this computer, to http://127.0.0.1:8377/, work as before and need no key.
+
+`ACCOUNTS_DASH_CLOUDFLARED` names the program to run when `cloudflared` is not on the `PATH`. If it gives no address within 30 seconds, the server stops and prints the last lines `cloudflared` wrote.
+
 ## What it does not do
 
 - It does not know whether you are signed in. "Opened 2 h ago" means opened from here, not that the session is still valid.
@@ -155,7 +192,7 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 | `accounts-dash` | Starts the tool. It only adds `src/` to Python's path and calls the command line |
 | `src/accounts_dash/` | Server and command-line tool (Python standard library), in layers. See "Code" below |
 | `tests/` | Tests. `python3 -m unittest` runs the Python ones; the ones for the page and the tab helper are in `tests/js/` |
-| `web/` | Dashboard page: `index.html`, `style.css`, the entry `app.js`, its modules in `web/js/`, and the bundled brand icons in `web/icons.js` |
+| `web/` | Dashboard page: `index.html`, `style.css`, the entry `app.js`, its modules in `web/js/`, and the bundled brand icons in `web/icons.js`. `enter.html`, `enter.css` and `enter.js` are the sign-in page of a tunnel, which uses nothing of the rest |
 | `tools/gen-icons.py` | Rebuilds `web/icons.js` |
 | `LICENSE` | The MIT licence |
 | `jsconfig.json`, `types/`, `package.json` | Only for checking the JavaScript: what the type check reads, the few names it must be told about (Chrome's extension API, `window.SERVICE_ICONS`), and the two commands. The tool needs none of them |
@@ -168,7 +205,7 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 | `~/.local/state/accounts-dash/server.log` | Server log |
 | `~/.local/state/accounts-dash/server-8377.pid` | The process number of the background server, one file per port. `stop` reads it |
 
-The server listens on 127.0.0.1 only, rejects requests from other websites, and can only open accounts that are in the registry.
+The server listens on 127.0.0.1 only, rejects requests from other websites, and can only open accounts that are in the registry. With `--tunnel`, `cloudflared` connects to that same address from this computer, and what it passes on needs a session (see "Reach it from another device").
 
 If the registry file is damaged, or is some other file, every command stops and says which file it is and what is wrong with it, for example “Account 3 has no text for “url”.” The file is never overwritten in that state. An address in the file is checked the same way as one typed into the page: it must start with http:// or https://, and Chrome is never started with anything else as the address.
 
@@ -180,10 +217,10 @@ If the registry file is damaged, or is some other file, every command stops and 
 |---|---|
 | `config.py` | Paths and the environment variables that override them |
 | `domain/` | The rules, as plain functions with no files, network or Chrome: what a valid account, tag, group or service is, the built-in services, which of them a visited page belongs to, the registry's shape and its upgrade from older versions, host names, how a site icon is chosen |
-| `ports.py` | The interfaces the use cases need from outside: a registry store, a browser, a history reader, an icon source, an icon cache, the helper log |
-| `usecases/` | One function per thing the tool does (add an account, open it, import a file, suggest from history, reuse a tab). Each is given the interfaces it needs as arguments |
-| `adapters/` | The real things behind the interfaces: the JSON file with its lock, Chrome and its profiles, Chrome's History and Favicons files, the icon folder, `helper.json` |
-| `server/` | `router.py` matches a request to a function, `api.py` is the table of routes, `transport.py` is HTTP itself: who may ask, reading the body, sending the answer |
+| `ports.py` | The interfaces the use cases need from outside: a registry store, a browser, a history reader, an icon source, an icon cache, the helper log, a tunnel |
+| `usecases/` | One function per thing the tool does (add an account, open it, import a file, suggest from history, reuse a tab). Each is given the interfaces it needs as arguments. `remote_access.py` holds a tunnel's key and sessions |
+| `adapters/` | The real things behind the interfaces: the JSON file with its lock, Chrome and its profiles, Chrome's History and Favicons files, the icon folder, `helper.json`, `cloudflared` |
+| `server/` | `router.py` matches a request to a function, `api.py` is the table of routes, `transport.py` is HTTP itself: who may ask, on this computer and through a tunnel, reading the body, sending the answer |
 | `app.py` | Builds the adapters and hands them to the rest. The only file that names them |
 | `cli.py` | The commands: `ui`, `serve`, `stop`, `list`, `open`, `helper`, `export`, `import` |
 
@@ -215,7 +252,7 @@ python3 -m unittest            # all of them, about six seconds
 python3 -m unittest tests.test_server -v
 ```
 
-The tests need nothing installed. They never start Chrome and never read or write your registry: the use cases run against the in-memory stand-ins in `tests/fakes.py`, the file adapters work in temporary folders, and the HTTP tests start the server on a free port with those stand-ins behind it. `tests/test_cli.py` runs each command the same way, and then runs the `./accounts-dash` file itself (`serve`, `stop`, `ui`, `list`, `open`) with a temporary home folder, a free port and `ACCOUNTS_DASH_DRY_RUN=1`, which prints the Chrome command instead of running it.
+The tests need nothing installed. They never start Chrome and never read or write your registry: the use cases run against the in-memory stand-ins in `tests/fakes.py`, the file adapters work in temporary folders, and the HTTP tests start the server on a free port with those stand-ins behind it. `tests/test_cli.py` runs each command the same way, and then runs the `./accounts-dash` file itself (`serve`, `stop`, `ui`, `list`, `open`) with a temporary home folder, a free port and `ACCOUNTS_DASH_DRY_RUN=1`, which prints the Chrome command instead of running it. No test runs `cloudflared` or reaches the internet: a small script written by `tests/fakes.py` stands in for it, and the HTTP tests send the headers Cloudflare adds.
 
 The JavaScript has its own tests, which need Node and nothing installed (they were run with Node 24):
 
@@ -236,6 +273,7 @@ These environment variables point the tool somewhere else, which is how to try a
 | `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` | Where the registry, the log and pid files, and the icon folder go |
 | `ACCOUNTS_DASH_CHROME` with `ACCOUNTS_DASH_CHROME_DIR` | The browser command and its user data folder, in place of the detected Chrome |
 | `ACCOUNTS_DASH_DRY_RUN=1` | Print the browser command instead of running it |
+| `ACCOUNTS_DASH_CLOUDFLARED` | The program `serve --tunnel` runs, in place of `cloudflared` |
 
 ## License
 

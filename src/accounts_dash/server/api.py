@@ -6,13 +6,14 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Optional, Sequence
 
 from ..domain.errors import NotFound
 from ..domain.models import Account
 from ..ports import Browser, HelperLog, HistoryReader, RegistryStore
 from ..usecases import accounts, discovery, groups, identities, services, state, tags, transfer
 from ..usecases.icons import SiteIcons
+from ..usecases.remote_access import RemoteAccess
 from ..usecases.tab_reuse import TabReuse
 from .router import BODY_LIMIT, Request, Response, Router
 
@@ -23,7 +24,18 @@ STATIC = {
     "/icons.js": ("icons.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/enter": ("enter.html", "text/html; charset=utf-8"),
+    "/enter.js": ("enter.js", "text/javascript; charset=utf-8"),
+    "/enter.css": ("enter.css", "text/css; charset=utf-8"),
 }
+
+# What follows is about requests that come through a tunnel (see usecases.remote_access).
+SESSION_COOKIE = "__Host-accounts-dash"     # “__Host-”: a browser keeps it only from https, and for this host alone
+# Answered before sign-in: the sign-in page, what it loads, and the request it makes.
+OPEN_TO_ALL = {("GET", "/enter"), ("GET", "/enter.js"), ("GET", "/enter.css"), ("GET", "/icon.svg"),
+               ("POST", "/api/enter")}
+# Never answered through a tunnel: the tab helper's addresses, which only Chrome on this computer asks.
+LOCAL_ONLY = (GO_PATH, "/api/go/", "/api/go-outcome/")
 EXPIRED_PAGE = (b"<!doctype html><meta charset=utf-8><title>Accounts</title>"
                 b"<p>This link has expired. Open the account from the dashboard again.")
 
@@ -39,6 +51,7 @@ class Context:
     tabs: TabReuse
     web_dir: Path
     base_url: str
+    remote: Optional[RemoteAccess] = None       # set when a tunnel publishes the dashboard
 
     def reuse_link(self, acc: Account, all_accounts: Sequence[Account]) -> str:
         """The address that opens an account so that an open tab can be reused."""
@@ -77,6 +90,16 @@ def page_module(ctx: Context, req: Request) -> Response:
 @route("GET", "/api/ping")
 def ping(ctx: Context, req: Request):
     return {"app": "accounts-dash"}
+
+
+@route("POST", "/api/enter", body=1024)
+def enter(ctx: Context, req: Request) -> Response:
+    """The sign-in page gives the key the server printed and gets a session, which the browser keeps
+    out of the reach of the page's scripts and sends back only over https, and only to this site."""
+    if ctx.remote is None:
+        raise NotFound("Not found.")
+    session = ctx.remote.enter(req.body.get("key"))
+    return Response(200, {}, headers=[("Set-Cookie", f"{SESSION_COOKIE}={session}; Path=/; Secure; HttpOnly; SameSite=Strict")])
 
 
 @route("GET", "/api/state")

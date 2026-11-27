@@ -20,6 +20,7 @@ from .domain.errors import UserError
 from .domain.models import Account
 from .domain.registry import account_title
 from .usecases import accounts, transfer
+from .usecases.remote_access import RemoteAccess
 
 
 def server_running(port: int) -> bool:
@@ -63,8 +64,12 @@ def report_lines(report: dict) -> list[str]:
 
 
 def cmd_serve(app: App, args: argparse.Namespace) -> None:
+    tunnel = app.tunnel if args.tunnel else None
+    if args.tunnel and tunnel is None:
+        sys.exit("This build has no tunnel to use.")
+    remote = RemoteAccess() if tunnel else None
     try:
-        httpd = build_server(app, args.port)
+        httpd = build_server(app, args.port, remote)
     except OSError as exc:
         sys.exit(f"Cannot listen on 127.0.0.1:{args.port}: {exc.strerror}. Try --port.")
     app.settings.state_dir.mkdir(parents=True, exist_ok=True)
@@ -73,10 +78,18 @@ def cmd_serve(app: App, args: argparse.Namespace) -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(f"accounts-dash on {base_url(args.port)}  (registry: {app.store.location})", flush=True)
     try:
+        if tunnel and remote:
+            # The server is listening already, so nothing is lost while the tunnel is set up: requests wait.
+            remote.publish(tunnel.start(httpd.port))
+            print(f"Also on https://{remote.host}, through a Cloudflare tunnel, until this server stops.\n"
+                  f"Whoever has this link can use the dashboard, so send it only to yourself:\n"
+                  f"  {remote.link}", flush=True)
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if tunnel:
+            tunnel.stop()
         pidfile.unlink(missing_ok=True)
 
 
@@ -214,7 +227,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("ui", help="start the server if needed and open the dashboard (default)")
-    sub.add_parser("serve", help="run the server in the foreground")
+    p_serve = sub.add_parser("serve", help="run the server in the foreground")
+    p_serve.add_argument("--tunnel", action="store_true",
+                         help="also give the dashboard a public https address, through a Cloudflare tunnel "
+                              "(needs cloudflared), and print the link that signs a browser in")
     sub.add_parser("stop", help="stop the background server")
     p_list = sub.add_parser("list", help="list accounts, optionally filtered by words")
     p_list.add_argument("query", nargs="*")

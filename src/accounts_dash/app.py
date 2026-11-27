@@ -10,6 +10,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass
+from typing import Optional
 
 from .adapters.chrome import Chrome, detect_chrome
 from .adapters.chrome_favicons import ChromeFavicons
@@ -17,11 +18,13 @@ from .adapters.chrome_history import ChromeHistory
 from .adapters.helper_file import HelperFile
 from .adapters.icon_cache import IconFolder
 from .adapters.json_store import JsonStore
+from .adapters.tunnel import CloudflareTunnel
 from .config import Settings, base_url, load_settings
-from .ports import Browser, HelperLog, HistoryReader, RegistryStore
+from .ports import Browser, HelperLog, HistoryReader, RegistryStore, Tunnel
 from .server.api import Context
 from .server.transport import DashServer
 from .usecases.icons import SiteIcons
+from .usecases.remote_access import RemoteAccess
 from .usecases.tab_reuse import TabReuse
 
 
@@ -33,6 +36,7 @@ class App:
     history: HistoryReader
     icons: SiteIcons
     helper_log: HelperLog
+    tunnel: Optional[Tunnel] = None     # None: this build cannot publish the dashboard
 
 
 def build_app() -> App:
@@ -48,6 +52,7 @@ def build_app() -> App:
         history=ChromeHistory(install),
         icons=SiteIcons(browser, ChromeFavicons(install), IconFolder(settings.icon_dir)),
         helper_log=HelperFile(settings.helper_file),
+        tunnel=CloudflareTunnel(settings.tunnel_command, notify=_log),
     )
 
 
@@ -65,11 +70,15 @@ def _log(message: str) -> None:
     sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), message))
 
 
-def build_server(app: App, port: int) -> DashServer:
-    """Raises OSError when the port cannot be listened on."""
+def build_server(app: App, port: int, remote: Optional[RemoteAccess] = None) -> DashServer:
+    """Raises OSError when the port cannot be listened on.
+
+    `remote` is given when a tunnel will publish the server: it decides which of the requests
+    that come through the tunnel are answered. Without it, all of them are refused.
+    """
     server = DashServer(port)
     server.context = Context(
         store=app.store, browser=app.browser, history=app.history, icons=app.icons,
         helper_log=app.helper_log, tabs=TabReuse(app.browser, app.helper_log, notify=_log),
-        web_dir=app.settings.web_dir, base_url=base_url(server.port))
+        web_dir=app.settings.web_dir, base_url=base_url(server.port), remote=remote)
     return server

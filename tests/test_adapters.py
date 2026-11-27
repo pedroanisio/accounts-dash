@@ -3,6 +3,7 @@ import io
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -12,12 +13,13 @@ from accounts_dash.adapters.chrome_history import CHROME_EPOCH, ChromeHistory
 from accounts_dash.adapters.helper_file import HelperFile
 from accounts_dash.adapters.icon_cache import IconFolder
 from accounts_dash.adapters.json_store import JsonStore
+from accounts_dash.adapters.tunnel import ADDRESS, CloudflareTunnel
 from accounts_dash.config import load_settings
 from accounts_dash.domain.errors import UserError
 from accounts_dash.domain.icons import PNG_MAGIC
 from accounts_dash.ports import Unavailable
 
-from .fakes import FILLED, stored
+from .fakes import CLOUDFLARED_FAILS, CLOUDFLARED_SAYS, FILLED, TUNNEL_HOST, fake_cloudflared, stored
 
 
 class TempDir(unittest.TestCase):
@@ -274,3 +276,61 @@ class Settings(TempDir):
         self.assertEqual((str(settings.config_dir), str(settings.log_file), str(settings.icon_dir), str(settings.data_file), settings.dry_run),
                          ("/c/accounts-dash", "/s/accounts-dash/server.log", "/k/accounts-dash/icons", "/d/reg.json", True))
 
+
+
+class Tunnel(TempDir):
+    """With a program that prints what cloudflared prints: the real one needs Cloudflare."""
+
+    def start(self, **program):
+        self.notes = []
+        self.tunnel = CloudflareTunnel(str(fake_cloudflared(self.dir, **program)), notify=self.notes.append, start_seconds=10)
+        self.addCleanup(self.tunnel.stop)
+        return self.tunnel.start(8377)
+
+    def test_the_address_is_read_from_what_cloudflared_prints(self):
+        self.assertEqual(self.start(), TUNNEL_HOST)
+        self.assertEqual(json.loads((self.dir / "cloudflared.args").read_text()),
+                         ["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8377"])
+        process = self.tunnel._process
+        self.assertIsNone(process.poll())           # it runs for as long as the tunnel is wanted
+        self.tunnel.stop()
+        self.assertIsNotNone(process.poll())
+        self.tunnel.stop()                          # twice is once
+        self.assertEqual(self.notes, [])
+
+    def test_only_a_tunnels_address_is_one(self):
+        for line, host in [(CLOUDFLARED_SAYS[4], TUNNEL_HOST), (CLOUDFLARED_FAILS[1], None),
+                           ("see https://developers.cloudflare.com/cloudflare-one/", None),
+                           ("https://evil.example/?x=https://a-b.trycloudflare.com.evil.example", None),
+                           ("http://a-b.trycloudflare.com", None), ("https://a.b.trycloudflare.com", None)]:
+            found = ADDRESS.search(line)
+            self.assertEqual(found and found.group(1), host, line)
+
+    def test_no_address_is_an_error_with_what_cloudflared_said(self):
+        with self.assertRaises(UserError) as failed:
+            self.start(says=CLOUDFLARED_FAILS, stays=False)
+        self.assertEqual(str(failed.exception), "cloudflared gave no address for the tunnel. Its last lines: "
+                                                + " | ".join(CLOUDFLARED_FAILS))
+        self.assertIsNone(self.tunnel._process)
+
+    def test_a_cloudflared_that_says_nothing_is_stopped(self):
+        self.tunnel = CloudflareTunnel(str(fake_cloudflared(self.dir, says=[])), start_seconds=0.5)
+        with self.assertRaises(UserError) as failed:
+            self.tunnel.start(8377)
+        self.assertIn("it printed nothing", str(failed.exception))
+        self.assertIsNone(self.tunnel._process)
+
+    def test_without_cloudflared_it_says_what_to_install(self):
+        with self.assertRaises(UserError) as failed:
+            CloudflareTunnel(str(self.dir / "nothing-here")).start(8377)
+        self.assertIn("was not found", str(failed.exception))
+        self.assertIn("https://github.com/cloudflare/cloudflared", str(failed.exception))
+        self.assertIn("ACCOUNTS_DASH_CLOUDFLARED", str(failed.exception))
+
+    def test_a_tunnel_that_ends_by_itself_is_noted(self):
+        self.start()
+        self.tunnel._process.kill()
+        end = time.monotonic() + 5
+        while not self.notes and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(self.notes, ["the tunnel is closed: cloudflared ended. The dashboard still answers on this computer."])

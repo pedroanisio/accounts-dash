@@ -9,5 +9,5 @@
     "lib": ["es2023", "dom", "dom.iterable"],
     "types": []
   },
-  "include": ["web/app.js", "web/js", "extension", "types"]
+  "include": ["web/app.js", "web/enter.js", "web/js", "extension", "types"]
 }
