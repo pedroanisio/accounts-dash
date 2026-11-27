@@ -157,6 +157,7 @@ The export file is plain, unencrypted JSON, readable by you only when written by
 | `tests/` | Tests. `python3 -m unittest` runs the Python ones; the ones for the page and the tab helper are in `tests/js/` |
 | `web/` | Dashboard page: `index.html`, `style.css`, the entry `app.js`, its modules in `web/js/`, and the bundled brand icons in `web/icons.js` |
 | `tools/gen-icons.py` | Rebuilds `web/icons.js` |
+| `LICENSE` | The MIT licence |
 | `jsconfig.json`, `types/`, `package.json` | Only for checking the JavaScript: what the type check reads, the few names it must be told about (Chrome's extension API, `window.SERVICE_ICONS`), and the two commands. The tool needs none of them |
 | `extension/` | The tab helper for Chrome. With the Flatpak Chrome, `./accounts-dash helper` copies it to `~/.var/app/com.google.Chrome/config/accounts-dash-helper`, where that Chrome can read it; run the command again after changing the extension |
 | `~/.local/state/accounts-dash/helper.json` | Which profiles last opened an account through the helper |
@@ -235,3 +236,7 @@ These environment variables point the tool somewhere else, which is how to try a
 | `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` | Where the registry, the log and pid files, and the icon folder go |
 | `ACCOUNTS_DASH_CHROME` with `ACCOUNTS_DASH_CHROME_DIR` | The browser command and its user data folder, in place of the detected Chrome |
 | `ACCOUNTS_DASH_DRY_RUN=1` | Print the browser command instead of running it |
+
+## License
+
+MIT. See [LICENSE](LICENSE). The bundled brand icons are from Simple Icons, released under CC0; the logos are trademarks of their owners.
