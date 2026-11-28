@@ -19,6 +19,7 @@ BUILTIN = {
     "Docker Hub": "docker",
     "Meta Business": "meta",
     "Fly.io": "flydotio",
+    "Hacker News": "ycombinator",
 }
 
 # Icons bundled so that services people add themselves get one too.
@@ -30,7 +31,7 @@ meta namecheap godaddy resend
 
 googledrive googlecalendar googledocs googlesheets googlemeet googlechat googleplay googlekeep
 googlesearchconsole googletagmanager googlemaps googlephotos googlecolab googleplaydeveloper
-youtube youtubestudio facebook instagram whatsapp messenger threads x bluesky mastodon reddit
+youtube youtubestudio facebook instagram whatsapp messenger threads x bluesky mastodon reddit tumblr quora
 tiktok pinterest snapchat telegram discord signal twitch vimeo spotify soundcloud medium
 substack patreon kofi buymeacoffee producthunt ycombinator
 jira confluence bitbucket trello asana clickup basecamp todoist airtable miro mondaydotcom

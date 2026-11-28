@@ -54,7 +54,7 @@ The page reads the registry again each time its window gets the focus, so a chan
 
 Each service shows an icon on its cards, in the sidebar, in search results and in the dialogs. Nothing is fetched from the internet for this.
 
-1. A service with a well-known name gets a brand icon bundled in `web/icons.js` (236 of them, from [Simple Icons](https://simpleicons.org), released under CC0). The logos are trademarks of their owners and are used only to identify each service.
+1. A service with a well-known name gets a brand icon bundled in `web/icons.js` (238 of them, from [Simple Icons](https://simpleicons.org), released under CC0). The logos are trademarks of their owners and are used only to identify each service.
 2. Otherwise the dashboard uses the icon Chrome already saved for the site when you visited it. This covers services you add yourself, and ChatGPT, OpenAI Platform, Outlook, AWS, Azure, Slack and Twilio, whose logos Simple Icons no longer carries. The pictures are copied to `~/.cache/accounts-dash/icons`; delete that folder to have them read again.
 3. If neither exists, the service shows the first letter of its name.
 

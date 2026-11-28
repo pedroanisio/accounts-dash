@@ -262,8 +262,15 @@ class Matching(unittest.TestCase):
             (("acme.atlassian.net", "browse/A-1"), ("Atlassian", "", "")),
             (("home.atlassian.com", "wiki"), ("Atlassian", "", "")),
             (("eu.console.aws.amazon.com", "s3"), ("AWS", "", "")), (("bitbucket.org", "a/b"), ("Bitbucket", "", "")),
+            (("old.reddit.com", "r/linux"), ("Reddit", "", "")), (("twitter.com", "home"), ("X", "", "")),
+            (("br.pinterest.com", "pin/1"), ("Pinterest", "", "")), (("pinterest.com", ""), ("Pinterest", "", "")),
+            (("www.threads.net", "@a"), ("Threads", "", "")), (("news.ycombinator.com", "item"), ("Hacker News", "", "")),
+            (("pt.stackoverflow.com", "questions"), ("Stack Overflow", "", "")),
         ]:
             self.assertEqual(index.match(*page), match, page)
+        # Someone's blog or newsletter under the site's name is not the site's own page.
+        for host in ("someone.substack.com", "someone.medium.com", "someone.tumblr.com", "www.ycombinator.com"):
+            self.assertIsNone(index.match(host, ""), host)
 
 
 class Icons(unittest.TestCase):
